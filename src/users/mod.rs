@@ -1,0 +1,201 @@
+//! 用户领域：读取、登录时自动建号（A-01）、昵称与头像默认值。
+
+use sha2::{Digest, Sha256};
+use sqlx::{FromRow, PgPool};
+use time::OffsetDateTime;
+
+use crate::api::dto::User;
+
+/// MVP 单社区（契约 data-model.md）。
+pub const DEFAULT_COMMUNITY_ID: &str = "c1";
+
+/// 8 个系统头像色，不做上传（v1.1）。
+pub const AVATAR_COLORS: [&str; 8] = [
+    "#F97316", "#EF4444", "#8B5CF6", "#0EA5E9", "#10B981", "#F59E0B", "#EC4899", "#64748B",
+];
+
+const COLUMNS: &str = "id, nickname, initial, avatar_color, community_id, last_active_at, \
+                       comment_count, replies_received, nickname_changed_at";
+
+#[derive(Debug, Clone, FromRow)]
+pub struct UserRow {
+    pub id: String,
+    pub nickname: String,
+    pub initial: String,
+    pub avatar_color: String,
+    pub community_id: String,
+    pub last_active_at: OffsetDateTime,
+    pub comment_count: i32,
+    pub replies_received: i32,
+    pub nickname_changed_at: Option<OffsetDateTime>,
+}
+
+impl UserRow {
+    pub fn into_dto(self) -> User {
+        self.into()
+    }
+}
+
+pub async fn find_by_id(pool: &PgPool, id: &str) -> Result<Option<UserRow>, sqlx::Error> {
+    let sql = format!("SELECT {COLUMNS} FROM users WHERE id = $1");
+    sqlx::query_as::<_, UserRow>(&sql)
+        .bind(id)
+        .fetch_optional(pool)
+        .await
+}
+
+pub async fn find_by_phone(pool: &PgPool, phone: &str) -> Result<Option<UserRow>, sqlx::Error> {
+    let sql = "SELECT u.id, u.nickname, u.initial, u.avatar_color, u.community_id, \
+                      u.last_active_at, u.comment_count, u.replies_received, u.nickname_changed_at \
+               FROM users u JOIN user_identities i ON i.user_id = u.id \
+               WHERE i.phone = $1";
+    sqlx::query_as::<_, UserRow>(sql)
+        .bind(phone)
+        .fetch_optional(pool)
+        .await
+}
+
+/// 登录：手机号已存在则返回用户，否则自动建号（A-01）。
+///
+/// 并发安全：昵称冲突时换后缀重试；手机号被并发建出时直接复用。
+pub async fn find_or_create_by_phone(pool: &PgPool, phone: &str) -> Result<UserRow, sqlx::Error> {
+    if let Some(user) = find_by_phone(pool, phone).await? {
+        return Ok(user);
+    }
+
+    let base = default_nickname(phone);
+    let avatar_color = avatar_color_for(phone);
+
+    for attempt in 0..8u8 {
+        let nickname = if attempt == 0 {
+            base.clone()
+        } else {
+            format!("{base}{}", nickname_suffix(phone, attempt))
+        };
+        let initial = initial_of(&nickname);
+        let id = new_user_id();
+
+        match insert_with_identity(pool, &id, &nickname, &initial, &avatar_color, phone).await {
+            Ok(()) => return find_by_id(pool, &id).await?.ok_or(sqlx::Error::RowNotFound),
+            Err(error) if is_unique_violation(&error) => {
+                // 同一手机号被并发登录抢先建号：复用对方的用户。
+                if let Some(user) = find_by_phone(pool, phone).await? {
+                    return Ok(user);
+                }
+                // 否则是昵称唯一索引冲突，换后缀重试。
+            }
+            Err(error) => return Err(error),
+        }
+    }
+
+    Err(sqlx::Error::Protocol(
+        "无法生成唯一昵称（超过重试次数）".to_owned(),
+    ))
+}
+
+async fn insert_with_identity(
+    pool: &PgPool,
+    id: &str,
+    nickname: &str,
+    initial: &str,
+    avatar_color: &str,
+    phone: &str,
+) -> Result<(), sqlx::Error> {
+    let mut tx = pool.begin().await?;
+    sqlx::query(
+        "INSERT INTO users (id, nickname, initial, avatar_color, community_id)
+         VALUES ($1, $2, $3, $4, $5)",
+    )
+    .bind(id)
+    .bind(nickname)
+    .bind(initial)
+    .bind(avatar_color)
+    .bind(DEFAULT_COMMUNITY_ID)
+    .execute(&mut *tx)
+    .await?;
+    sqlx::query("INSERT INTO user_identities (user_id, phone) VALUES ($1, $2)")
+        .bind(id)
+        .bind(phone)
+        .execute(&mut *tx)
+        .await?;
+    tx.commit().await
+}
+
+fn is_unique_violation(error: &sqlx::Error) -> bool {
+    matches!(error, sqlx::Error::Database(db) if db.is_unique_violation())
+}
+
+pub fn new_user_id() -> String {
+    format!("u_{}", uuid::Uuid::new_v4().simple())
+}
+
+/// 默认昵称：`用户` + 手机号后 4 位（A-01）。
+pub fn default_nickname(phone: &str) -> String {
+    let digits: String = phone.chars().filter(char::is_ascii_digit).collect();
+    let tail: String = digits
+        .chars()
+        .skip(digits.chars().count().saturating_sub(4))
+        .collect();
+    format!("用户{tail}")
+}
+
+/// 昵称冲突时的 4 位十六进制后缀，稳定可复现。
+pub fn nickname_suffix(phone: &str, attempt: u8) -> String {
+    let digest = Sha256::digest(format!("{phone}:{attempt}").as_bytes());
+    format!("{:02x}{:02x}", digest[0], digest[1])
+}
+
+/// 首字（中文取第一个字符，拉丁字母取大写）。
+pub fn initial_of(nickname: &str) -> String {
+    nickname
+        .chars()
+        .next()
+        .map(|first| first.to_uppercase().collect::<String>())
+        .unwrap_or_else(|| "用".to_owned())
+}
+
+/// 按手机号稳定映射到 8 色之一，同一个人颜色不变。
+pub fn avatar_color_for(phone: &str) -> String {
+    let digest = Sha256::digest(phone.as_bytes());
+    AVATAR_COLORS[usize::from(digest[0]) % AVATAR_COLORS.len()].to_owned()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn default_nickname_uses_last_four_digits() {
+        assert_eq!(default_nickname("13812341234"), "用户1234");
+        assert_eq!(default_nickname("1234"), "用户1234");
+        assert_eq!(default_nickname("1"), "用户1");
+    }
+
+    #[test]
+    fn initial_is_first_char() {
+        assert_eq!(initial_of("用户1234"), "用");
+        assert_eq!(initial_of("alice"), "A");
+        assert_eq!(initial_of(""), "用");
+    }
+
+    #[test]
+    fn avatar_color_is_stable_and_from_palette() {
+        let first = avatar_color_for("13800001234");
+        assert_eq!(first, avatar_color_for("13800001234"));
+        assert!(AVATAR_COLORS.contains(&first.as_str()));
+    }
+
+    #[test]
+    fn nickname_suffix_is_four_hex_chars() {
+        let suffix = nickname_suffix("13800001234", 1);
+        assert_eq!(suffix.len(), 4);
+        assert!(suffix.chars().all(|c| c.is_ascii_hexdigit()));
+        assert_ne!(suffix, nickname_suffix("13800001234", 2));
+    }
+
+    #[test]
+    fn generated_ids_are_unique() {
+        assert_ne!(new_user_id(), new_user_id());
+        assert!(new_user_id().starts_with("u_"));
+    }
+}

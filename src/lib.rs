@@ -1,0 +1,10 @@
+//! feel-api：M1 骨架（配置 / 迁移 / 健康检查 / 会话与登录登出）。
+//!
+//! 设计依据：`docs/design/system-design.md`，接口契约：`docs/feel-contracts/openapi.yaml`。
+
+pub mod api;
+pub mod auth;
+pub mod config;
+pub mod db;
+pub mod error;
+pub mod users;

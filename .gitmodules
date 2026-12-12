@@ -1,0 +1,3 @@
+[submodule "docs/feel-contracts"]
+	path = docs/feel-contracts
+	url = https://github.com/zuiyu1998/feel-contracts.git

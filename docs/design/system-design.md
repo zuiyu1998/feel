@@ -1,0 +1,590 @@
+# Feel 服务端工程设计
+
+> **状态：草案（待评审）** ｜ 最后更新：2026-12-12
+> **契约基线**：`feel-contracts` v1.0.0（commit `5da3961`），来源 [../feel-contracts/](../feel-contracts/)
+> 本文是工程实现设计：契约里「必须一致」的规则在此给出落地方式，产品理由不重复。契约变更时同步更新本文对应章节。
+
+## 1. 目标与范围
+
+### 1.1 目标
+
+用 Rust 实现 [openapi.yaml](../feel-contracts/openapi.yaml) 描述的 Feel API（23 个路径 / 25 个操作、17 个 schema），行为与前端 mock 参考实现一致，能通过「同一请求对比 mock 与后端响应」的契约测试。
+
+### 1.2 范围
+
+| 范围 | 内容 |
+| --- | --- |
+| 包含 | 会话 / 登录登出、社区成员与代表作、推荐、作品详情与统计、UV 去重、收藏与点赞、两级评论、第一印象、三档反馈与连接、徽章与 T+1 派发、动态、开发演示接口、种子数据 |
+| 不包含 | 内容编辑器与发布后台、私信（D-29）、人的发现流（D-32）、徽章隐藏/排序（D-33/v14）、举报审核、`moderator` 后台（v2）、真实短信（v1.1）、图片/视频上传与播放、分页 |
+
+### 1.3 与契约的关系
+
+契约是事实来源，本文是实现说明。冲突时以契约 + `business-rules.md` 为准，并回写本文与契约（流程见 [README §4](../feel-contracts/README.md)）。本文发现的契约缺口集中在 §12。
+
+## 2. 架构
+
+### 2.1 上下文
+
+```
+         ┌───────────────┐        HTTPS/JSON          ┌──────────────────────┐
+  Web / 小程序 / App ──────┼──────────────────────────►│  feel-api (Rust)     │
+         └───────────────┘   Authorization: Bearer    │  axum + tokio        │
+                                                       │  ├─ HTTP 层          │
+                                                       │  ├─ 领域服务          │
+                                                       │  ├─ 数据访问 (sqlx)   │
+                                                       │  └─ 后台任务          │
+                                                       └──────────┬───────────┘
+                                                                  │ SQL (PostgreSQL)
+                                                       ┌──────────▼───────────┐
+                                                       │  PostgreSQL 16       │
+                                                       └──────────────────────┘
+```
+
+v1 的流量与数据量都很小（单社区、动态 30 条、推荐 20 条、评论全量），因此**不引入缓存、消息队列与读写分离**；T+1 派发用进程内定时任务实现，部署单实例。
+
+### 2.2 部署形态
+
+模块化单体（modular monolith）：一个可执行文件、一个数据库 schema、按领域分模块，模块之间只通过领域服务函数与共享类型交互，不跨模块直接写对方的表。
+
+```
+feel-api          # HTTP 服务 + 进程内定时任务（单实例）
+feel-migrate      # sqlx-cli 迁移（可复用同一 binary 的 migrate 子命令）
+```
+
+### 2.3 技术选型
+
+| 关注点 | 选择 | 理由 |
+| --- | --- | --- |
+| 语言 / 版本 | Rust 2024 edition | 仓库既有配置（`Cargo.toml`） |
+| HTTP | `axum` 0.8 | 与 tokio/tower 生态一致，提取器适合做鉴权与分页 |
+| 运行时 | `tokio`（multi-thread） | 标准选择 |
+| 数据库 | PostgreSQL 16 + `sqlx`（编译期校验） | 需要 `unique` / `partial index` / `ON CONFLICT` / `jsonb`；sqlx 的编译期查询检查减少 SQL 拼错 |
+| 迁移 | `sqlx migrate`（`migrations/*.sql`） | 与 sqlx 同源，CI 可用 `sqlx migrate run --dry-run` |
+| 序列化 | `serde` + `time` | 契约要求 ISO-8601 UTC，字段命名用 `#[serde(rename_all = "camelCase")]` |
+| 错误 | `thiserror` + 自定义 `IntoResponse` | 统一 `{ code, message }` |
+| 校验 | 手写校验（长度/枚举） | 契约校验规则少，避免 `validator` 与错误码映射的间接层 |
+| 日志/追踪 | `tracing` + `tracing-subscriber`（JSON） | 请求 ID、SQL 慢查询 |
+| 配置 | `figment` 或 `serde` + env | 12-factor，环境变量覆盖 |
+| OpenAPI | **以契约文件为准，不代码生成** | 从 `openapi.yaml` 生成 Rust 类型无法表达错误码语义与业务排序；反过来用契约测试校验实现 |
+| 契约测试 | `schemathesis` 对运行中的服务跑 `openapi.yaml` | 覆盖状态码、schema、错误体 |
+
+### 2.4 模块划分
+
+| 模块 | 职责 | 主要端点 |
+| --- | --- | --- |
+| `api` | 路由、提取器（`AuthUser` / `MaybeUser`）、统一错误 → 响应、请求 ID | — |
+| `auth` | 登录、登出、会话、token 签发与校验、认证中间件 | `/session`、`/auth/*` |
+| `users` | 资料读写、昵称唯一性与 30 天限制、我的主页 | `/me`、`/me/badges`、`PATCH /me`、`GET /me` |
+| `community` | 成员、代表作、推荐 | `/community/*` |
+| `works` | 作品读取、统计、UV、收藏、点赞 | `/works/{id}`、`/views`、`/save`、`/like`、`/me/works` |
+| `comments` | 两级评论、删除级联、计数 | `/works/{id}/comments`、`/comments/{id}` |
+| `reactions` | 三档反馈、连接判定 | `/users/{id}`、`/users/{id}/reactions` |
+| `badges` | 规则、派发、快照、详情 | `/badges/{grantId}`、`/me/badges` |
+| `activity` | 动态事件生成与聚合查询 | `/activity` |
+| `dev` | 演示接口（feature gate） | `/dev/*` |
+| `jobs` | T+1 徽章派发、计数核对 | 无 HTTP |
+
+### 2.5 建议目录结构
+
+```
+src/
+├── main.rs            # 启动：配置、连接池、迁移检查、路由、定时任务
+├── lib.rs
+├── config.rs
+├── error.rs           # ApiError + code 映射
+├── db.rs              # PgPool、事务辅助
+├── api/
+│   ├── mod.rs         # Router 组装
+│   ├── extract.rs     # AuthUser / MaybeUser
+│   ├── dto.rs         # 与 openapi schema 一一对应的请求/响应类型
+│   └── error.rs       # IntoResponse
+├── auth/ users/ community/ works/ comments/ reactions/ badges/ activity/ dev/
+│   └── {mod, model, service, handler}.rs
+├── jobs/
+│   ├── badge_dispatch.rs
+│   └── reconcile_stats.rs
+└── seed.rs            # /dev/reset 与测试共用种子数据
+migrations/
+├── 202612120001_init.sql
+└── ...
+```
+
+## 3. 数据模型
+
+字段类型与 [data-model.md](../feel-contracts/data-model.md) 对齐；下表只补充实现细节（主键、唯一约束、索引、级联）。
+
+### 3.1 实体关系（实现视角）
+
+```
+communities 1 ─ N users 1 ─ N works 1 ─ 1 article_stats
+                              │
+                              ├─ N comments（parent_id 自引用，深度 ≤ 2）
+                              ├─ N work_likes
+                              ├─ N work_saves
+                              └─ N work_view_days（UV 去重）
+users 1 ─ 1 user_identities（手机号 → 用户，登录用）
+users 1 ─ N reactions（target 为 users）
+users N ─ N users（connections，规范化 a < b）
+users 1 ─ N grants ─ 1 badge_rules
+works 1 ─ N grants（证据作品）
+users 1 ─ N activity_events
+```
+
+### 3.2 表设计
+
+```sql
+CREATE TABLE communities (
+    id          text PRIMARY KEY,
+    name        text NOT NULL,
+    created_at  timestamptz NOT NULL DEFAULT now()
+);
+
+CREATE TABLE users (
+    id                  text PRIMARY KEY,                    -- u1, u2 ...
+    nickname            text NOT NULL,
+    initial             text NOT NULL,                       -- 首字/首字母
+    avatar_color        text NOT NULL,                       -- 8 个系统色之一
+    community_id        text NOT NULL REFERENCES communities(id),
+    last_active_at      timestamptz NOT NULL DEFAULT now(),
+    comment_count       integer NOT NULL DEFAULT 0,
+    replies_received    integer NOT NULL DEFAULT 0,
+    nickname_changed_at timestamptz,                          -- NULL = 从未改名
+    created_at          timestamptz NOT NULL DEFAULT now()
+);
+CREATE UNIQUE INDEX users_nickname_uidx ON users (lower(nickname));
+CREATE INDEX users_members_idx ON users (community_id, last_active_at DESC);
+
+-- 登录身份：契约不暴露手机号，单独成表；一个用户一个手机号（v1）
+CREATE TABLE user_identities (
+    user_id    text PRIMARY KEY REFERENCES users(id) ON DELETE CASCADE,
+    phone      text NOT NULL UNIQUE,
+    created_at timestamptz NOT NULL DEFAULT now()
+);
+
+CREATE TYPE work_kind   AS ENUM ('article', 'video');
+CREATE TYPE work_status AS ENUM ('draft', 'published');
+
+CREATE TABLE works (
+    id               text PRIMARY KEY,                        -- a1 / v1 ...
+    author_id        text NOT NULL REFERENCES users(id),
+    community_id     text NOT NULL REFERENCES communities(id),
+    title            text NOT NULL,
+    body             text NOT NULL DEFAULT '',
+    kind             work_kind NOT NULL,
+    status           work_status NOT NULL DEFAULT 'draft',
+    cover_color      text NOT NULL,
+    cover_url        text,
+    duration_seconds integer,
+    published_at     timestamptz,                             -- published 时必填
+    updated_at       timestamptz NOT NULL DEFAULT now(),
+    created_at       timestamptz NOT NULL DEFAULT now(),
+    CONSTRAINT works_published_at_chk
+        CHECK (status <> 'published' OR published_at IS NOT NULL),
+    CONSTRAINT works_video_duration_chk
+        CHECK (kind <> 'video' OR duration_seconds IS NOT NULL)
+);
+CREATE INDEX works_community_idx ON works (community_id, status, published_at DESC);
+CREATE INDEX works_author_idx    ON works (author_id, status, published_at DESC);
+
+CREATE TABLE article_stats (
+    article_id   text PRIMARY KEY REFERENCES works(id) ON DELETE CASCADE,
+    views        bigint NOT NULL DEFAULT 0,
+    unique_views bigint NOT NULL DEFAULT 0,
+    saved_by     integer NOT NULL DEFAULT 0,
+    likes        integer NOT NULL DEFAULT 0
+);
+
+-- UV 去重：唯一约束即规则「同账号同天只计一次」
+CREATE TABLE work_view_days (
+    work_id    text NOT NULL REFERENCES works(id) ON DELETE CASCADE,
+    user_id    text NOT NULL REFERENCES users(id),
+    view_day   date NOT NULL,                                 -- 见 §5.2 时区约定
+    counted_at timestamptz NOT NULL DEFAULT now(),
+    PRIMARY KEY (work_id, user_id, view_day)
+);
+
+CREATE TABLE work_likes (
+    work_id    text NOT NULL REFERENCES works(id) ON DELETE CASCADE,
+    user_id    text NOT NULL REFERENCES users(id),
+    created_at timestamptz NOT NULL DEFAULT now(),
+    PRIMARY KEY (work_id, user_id)
+);
+
+CREATE TABLE work_saves (
+    work_id    text NOT NULL REFERENCES works(id) ON DELETE CASCADE,
+    user_id    text NOT NULL REFERENCES users(id),
+    created_at timestamptz NOT NULL DEFAULT now(),
+    PRIMARY KEY (work_id, user_id)
+);
+
+CREATE TABLE comments (
+    id                text PRIMARY KEY,                       -- c1 ...
+    work_id           text NOT NULL REFERENCES works(id) ON DELETE CASCADE,
+    author_id         text NOT NULL REFERENCES users(id),
+    parent_id         text REFERENCES comments(id) ON DELETE CASCADE, -- 一级为 NULL
+    reply_to_user_id  text REFERENCES users(id),
+    reply_to_nickname text,
+    body              text NOT NULL,
+    created_at        timestamptz NOT NULL DEFAULT now(),
+    CONSTRAINT comments_body_len_chk CHECK (char_length(body) BETWEEN 1 AND 200)
+);
+CREATE INDEX comments_work_idx ON comments (work_id, parent_id, created_at);
+
+CREATE TYPE reaction_kind AS ENUM ('feel', 'want', 'pass');
+
+CREATE TABLE reactions (
+    user_id    text NOT NULL REFERENCES users(id),
+    target_id  text NOT NULL REFERENCES users(id),
+    kind       reaction_kind NOT NULL,
+    updated_at timestamptz NOT NULL DEFAULT now(),
+    PRIMARY KEY (user_id, target_id),
+    CONSTRAINT reactions_no_self_chk CHECK (user_id <> target_id)
+);
+CREATE INDEX reactions_target_idx ON reactions (target_id, updated_at DESC);
+
+CREATE TABLE connections (
+    user_a     text NOT NULL REFERENCES users(id),
+    user_b     text NOT NULL REFERENCES users(id),             -- 约定 user_a < user_b
+    created_at timestamptz NOT NULL DEFAULT now(),
+    PRIMARY KEY (user_a, user_b),
+    CONSTRAINT connections_order_chk CHECK (user_a < user_b)
+);
+
+CREATE TYPE badge_dimension AS ENUM ('views', 'saves');
+
+CREATE TABLE badge_rules (
+    id          text PRIMARY KEY,                              -- rule-*
+    name        text NOT NULL,
+    description text NOT NULL,
+    dimension   badge_dimension NOT NULL,
+    threshold   integer NOT NULL CHECK (threshold > 0),
+    influence   integer NOT NULL CHECK (influence BETWEEN 0 AND 100),
+    created_at  timestamptz NOT NULL DEFAULT now()
+);
+
+CREATE TABLE grants (
+    id                    text PRIMARY KEY,                    -- grant-*
+    rule_id               text NOT NULL REFERENCES badge_rules(id),
+    user_id               text NOT NULL REFERENCES users(id),
+    work_id               text NOT NULL REFERENCES works(id),  -- 证据作品
+    snapshot_views        bigint NOT NULL,
+    snapshot_unique_views bigint NOT NULL,
+    snapshot_saved_by     integer NOT NULL,
+    awarded_at            timestamptz NOT NULL DEFAULT now(),
+    CONSTRAINT grants_dedupe_uq UNIQUE (rule_id, user_id)      -- 同用户同规则只派发一次
+);
+CREATE INDEX grants_user_idx ON grants (user_id);
+
+CREATE TYPE activity_kind AS ENUM ('article', 'badge');
+
+CREATE TABLE activity_events (
+    id       text PRIMARY KEY,
+    kind     activity_kind NOT NULL,
+    user_id  text NOT NULL REFERENCES users(id),               -- 事件主体（作品作者 / 获章者）
+    work_id  text REFERENCES works(id),
+    grant_id text REFERENCES grants(id),
+    at       timestamptz NOT NULL,
+    CHECK ((kind = 'article' AND work_id IS NOT NULL) OR
+           (kind = 'badge'   AND grant_id IS NOT NULL))
+);
+CREATE INDEX activity_user_time_idx ON activity_events (user_id, at DESC);
+
+CREATE TABLE session_tokens (
+    token_hash   bytea PRIMARY KEY,                            -- sha256(token)
+    user_id      text NOT NULL REFERENCES users(id),
+    created_at   timestamptz NOT NULL DEFAULT now(),
+    last_used_at timestamptz NOT NULL DEFAULT now(),
+    expires_at   timestamptz NOT NULL
+);
+```
+
+### 3.3 不变量落地
+
+| 契约不变量 | 实现手段 |
+| --- | --- |
+| 徽章只由已发布作品产生 | 派发 job 只扫描 `status = 'published'`；`grants.work_id` 外键指向作品 |
+| 第一印象 = 影响力降序前 20，不可隐藏 | `GET /users/{id}` 查询 `ORDER BY influence DESC LIMIT 20`；无隐藏/排序列，无相关端点 |
+| UV 同账号同天只计一次 | `work_view_days` 主键 + `ON CONFLICT DO NOTHING`，仅插入成功时 `unique_views += 1` |
+| 评论深度 ≤ 2 | 写入时把 `parentId` 归一化为根评论（§5.4）；DB 侧只允许 `parent_id` 指向一级评论（服务层校验，`CHECK` 无法表达） |
+| 删除一级评论级联删回复 | `comments.parent_id ... ON DELETE CASCADE` |
+| 昵称全局唯一 | `users_nickname_uidx`（`lower(nickname)`，忽略大小写）→ 冲突映射 `409 nickname_taken` |
+| 30 天限改一次 | 条件更新：`WHERE nickname_changed_at IS NULL OR nickname_changed_at < now() - interval '30 days'`，`rows_affected = 0` 时区分「被占用」与「被锁定」 |
+| 快照不可篡改 | 无 `UPDATE grants SET snapshot_*` 路径；只读代码路径 + 可选触发器拒绝更新该三列 |
+| 连接对称 | `connections` 规范化存储（`user_a < user_b`） |
+
+## 4. API 层设计
+
+### 4.1 通用约定
+
+| 项 | 实现 |
+| --- | --- |
+| 前缀 | 路由统一挂在 `/api/v1` |
+| 内容类型 | `application/json; charset=utf-8`；错误体固定 `{ code, message }` |
+| 时间 | 内部用 `time::OffsetDateTime`，序列化为 UTC ISO-8601（毫秒精度以贴近契约示例） |
+| ID | 契约示例为 `u1` / `a1` / `c1` / `grant-*`；实现用前缀 + UUIDv7（`u_` / `w_` / `c_` / `grant_`）或开发种子固定短 ID，**不依赖 ID 格式** |
+| 空值 | `Option<T>` + `nullable: true`；`Session.user` 未登录时为 `null` |
+| 列表 | 业务排序 + 上限；v1 无分页参数，`limit` 由服务端常量控制 |
+| 鉴权失败 | `401 {"code":"unauthorized"}`（见 §7） |
+
+### 4.2 端点映射
+
+HTTP 方法 / 路径 → 模块 → 权限（guest 可读 / member 才能写）→ 副作用。响应 schema 以契约 `$ref` 为准。
+
+| 端点 | 模块 | 权限 | 关键逻辑 |
+| --- | --- | --- | --- |
+| `GET /session` | auth | guest | `signedIn` + 用户；无 token 返回 `{signedIn:false,user:null}` |
+| `POST /auth/login` | auth | guest | 校验手机号；`123456`（v1 mock）签发 token；首次登录自动建号（A-01）；响应额外带 `token`（G-14） |
+| `POST /auth/logout` | auth | member | 删除/失效当前 token → `204` |
+| `GET /me` | users | member | 资料 + `preview` + `wall` + `stats`（A-02） |
+| `PATCH /me` | users | member | 昵称 2–20、唯一、30 天；`avatarColor` 白名单 → `200 User` |
+| `GET /me/works` | works | member | 已发布作品，`published_at DESC` |
+| `GET /me/badges` | badges | member | `influence DESC LIMIT 20` |
+| `GET /community/members` | community | guest | `last_active_at DESC`，排除自己（游客时排除为空集） |
+| `GET /community/works` | community | guest | 已发布，`published_at DESC` |
+| `GET /community/works/recommended` | community | guest | 热度 = `unique_views + saved_by*5`，同分 `published_at DESC`，`LIMIT 20` |
+| `GET /works/{id}` | works | guest | 作品 + 作者 + 统计 + 当前用户 `saved/liked` + 社区名；草稿仅作者可见（A-03） |
+| `POST /works/{id}/views` | works | guest（G-03） | 计 `views`，UV 首日计 `unique_views`，返回 `{counted}` |
+| `PUT /works/{id}/save` | works | member | 幂等切换，事务内维护 `saved_by` |
+| `PUT /works/{id}/like` | works | member | 幂等切换，维护 `likes`；游客 401 `like_requires_login` |
+| `GET /works/{id}/comments` | comments | guest | 一级倒序 + 回复正序，组装 `CommentThread` |
+| `POST /works/{id}/comments` | comments | member | 校验 1–200 字、归一化 `parentId`、写 `replyTo*`、计数 |
+| `DELETE /comments/{id}` | comments | member | 仅作者；一级评论级联删回复 → `204` |
+| `GET /users/{id}` | reactions | guest | 前 20 徽章 + `totalBadges` + `connected` + `alreadyReacted` |
+| `POST /users/{id}/reactions` | reactions | member | upsert 三档；双向 feel/want 时写连接，返回 `{connected}` |
+| `GET /badges/{grantId}` | badges | guest | grant + rule + 证据作品 + 快照 |
+| `GET /activity` | activity | member | 相关人集合 → 事件倒序 `LIMIT 30` |
+| `POST /dev/simulate-reads` | dev | dev only | 直接加 `unique_views`，返回最新值 |
+| `POST /dev/advance-day` | dev | dev only | 触发同一派发 job，返回 `{granted}` |
+| `POST /dev/reset` | dev | dev only | 清库 + 重灌种子 → `204` |
+| `POST /dev/switch-user` | dev | dev only | 切换当前会话用户（签发其 token） |
+
+### 4.3 错误映射
+
+| code | HTTP | 触发点 |
+| --- | --- | --- |
+| `unauthorized` | 401 | 写操作缺少/失效 token |
+| `like_requires_login` | 401 | 游客点赞（契约特例，先于通用 401） |
+| `invalid_phone` | 400 | `POST /auth/login` 手机号不匹配 `^1\d{10}$` |
+| `nickname_taken` | 409 | `PATCH /me` 唯一索引冲突 |
+| `nickname_locked` | 409 | `PATCH /me` 距 `nickname_changed_at` < 30 天 |
+| `not_found` | 404 | 作品 / 评论 / 徽章 / 用户不存在（含草稿对他人的 404） |
+| `forbidden` | 403 | 删除他人评论 |
+| `comment_empty` | 400 | 正文 trim 后为空 |
+| `comment_too_long` | 400 | 正文 > 200 字（按 Unicode 字符计，G-13） |
+| `internal` | 500 | 未预期错误，日志记录 `trace_id`，响应不泄露细节 |
+
+实现上 `ApiError` 枚举承载 `(StatusCode, &'static str code, String message)`，`IntoResponse` 统一输出。
+
+## 5. 关键逻辑
+
+### 5.1 认证与会话
+
+1. `POST /auth/login`：校验手机号格式 → 查/建用户（A-01）→ 生成 32 字节随机 token，`sha256` 存库，明文只返回一次 → 返回 `Session{signedIn:true, user, token}`（token 为 G-14 的补充字段）。
+2. 提取器 `MaybeUser`：读 `Authorization: Bearer`，查 `session_tokens`（`token_hash`，校验 `expires_at`），更新 `last_used_at`，注入 `CurrentUser`；`AuthUser` 在缺失时返回 401。
+3. `GET /session`：有有效 token 返回用户，否则 `{signedIn:false, user:null}`。
+4. `POST /auth/logout`：删除当前 token 行 → `204`。
+5. 过期策略：token 30 天滑动过期（每次使用续期可选）；v1 不引入刷新 token（G-10）。
+6. 写操作前刷新 `users.last_active_at`，保证成员列表按活跃度排序有数据可依。
+
+### 5.2 UV 与阅读（D-01）
+
+契约没有停留时长字段，D-01「停留 ≥ 10s」由客户端在上报前判定，服务端不可验证（G-11）。服务端规则：
+
+```
+POST /works/{id}/views（member 或游客，见 G-03）
+BEGIN;
+UPDATE article_stats SET views = views + 1 WHERE article_id = $id;
+INSERT INTO work_view_days (work_id, user_id, view_day)
+     VALUES ($id, $uid, $day)
+ON CONFLICT (work_id, user_id, view_day) DO NOTHING;
+若插入 1 行:  UPDATE article_stats SET unique_views = unique_views + 1 ...;
+COMMIT;
+返回 { counted: 是否首次(账号, 作品, 天) };
+```
+
+- `view_day` 的日界：契约未定义时区，实现先取 **UTC 日**（`(now at time zone 'UTC')::date`），并在契约补齐前作为常量 `UV_DAY_TZ` 可配置（G-12）。
+- 总阅读 `views` 每次调用 +1（含同日重复），与「总阅读 / 去重阅读」口径一致。
+- 作品必须为 `published`，否则 404。
+
+### 5.3 收藏与点赞
+
+`PUT` 语义为**幂等切换**（有则删、无则加），返回最新状态与更新后的计数：
+
+```
+BEGIN;
+SELECT 1 FROM work_likes WHERE work_id=$id AND user_id=$uid FOR UPDATE;  -- 行锁避免并发丢失
+DELETE / INSERT ...
+UPDATE article_stats SET likes = likes ± 1 WHERE article_id=$id;
+COMMIT;
+```
+
+计数以 `article_stats` 为准（列表与详情共用），`work_likes` / `work_saves` 明细是事实源；后台 `reconcile_stats` 每日核对一次，发现漂移只记告警不自动改（避免掩盖并发缺陷）。点赞与收藏都**不产生徽章**，不写 `activity_events`。
+
+### 5.4 评论
+
+- 发表：`body` 去首尾空白后 1–200 字符（Unicode 标量，与前端 `.length` 差异见 G-13）；`parentId` 为 `null` 时是一级评论；不为空时查父评论——若父评论本身是回复，则**归一化为其根评论**（契约「回复的回复仍挂到一级评论下」），并写入 `reply_to_user_id` / `reply_to_nickname` = 被回复评论作者。
+- 删除：仅作者，否则 403；一级评论删除依赖 `ON DELETE CASCADE` 清除回复。
+- 计数：新增评论时 `author.comment_count += 1`；新增回复时 `author.comment_count += 1` 且 `root_comment_author.replies_received += 1`（用于成员卡片辅助信息）。
+- 排序：一级 `created_at DESC`，回复 `created_at ASC`；全量返回（G-08）。
+
+### 5.5 反馈与连接
+
+- `POST /users/{id}/reactions`：`ON CONFLICT (user_id,target_id) DO UPDATE SET kind = excluded.kind`（可改档，契约未禁止，A-05）。
+- 连接判定：`feel|want` 写入后，若反向记录存在且也为 `feel|want`，插入 `connections`（`user_a < user_b` 规范化）；`pass` 不参与，也不解除已建立的连接。
+- `GET /users/{id}`：`alreadyReacted` = 我是否对该用户反馈过；`connected` 查 `connections`。游客浏览时两者为 `false`。
+
+### 5.6 排序与列表
+
+| 列表 | SQL 要点 |
+| --- | --- |
+| 推荐 | `JOIN article_stats ORDER BY unique_views + saved_by*5 DESC, published_at DESC LIMIT 20`；同分用 `published_at`、再以 `id` 保证稳定 |
+| 社区成员 | `ORDER BY last_active_at DESC LIMIT 50`（契约无上限，暂用常量，A-06），排除当前用户 |
+| 评论区 | 一次查询取出 `parent_id IS NULL` 的一级评论，再一次查询取回复（`parent_id = ANY(...)`），内存组装，避免 N+1 |
+| 动态 | 先算相关人集合（SQL `UNION`：连接 ∪ 我反馈过 ∪ 反馈过我，排除自己），再 `JOIN activity_events ORDER BY at DESC LIMIT 30` |
+| 我的徽章 | `JOIN badge_rules ORDER BY influence DESC LIMIT 20` |
+
+### 5.7 徽章 T+1 派发
+
+流程（每天 `BADGE_DISPATCH_AT`，默认 03:00 UTC；`POST /dev/advance-day` 复用同一函数）：
+
+```
+1. 取所有已发布作品及其统计 snapshot
+2. 对每条 badge_rule 命中判断：
+     dimension = views  → stats.unique_views >= threshold
+     dimension = saves  → stats.saved_by   >= threshold
+   按「用户 + 规则」归并：
+     - 同一作品可能命中多条规则；
+     - 同一作者同一规则只派发一次（按 rule_id + author_id 去重，取最早达标的作品作为证据）
+3. INSERT INTO grants ... ON CONFLICT (rule_id, user_id) DO NOTHING
+4. 每个新 grant：写 activity_events(kind='badge')，把 rule 描述与证据作品标题放进查询时的 join
+5. 返回本次实际插入行数 granted
+```
+
+- **幂等**：`grants_dedupe_uq` + `ON CONFLICT DO NOTHING`，job 可重复执行、可补跑（按天扫描而非「只在当天事件」）。
+- **快照**：写入时的 `views / unique_views / saved_by`，后续统计增长不改快照。
+- **不派发**：草稿作品、评论/点赞/收藏行为本身（契约 §5）。
+- **规则配置**：v1 用种子数据固定若干规则（运营后台在 v2），`influence` 0–100。
+- **时区**：聚合窗口按 G-12 的日界约定，先与 UV 统一。
+
+### 5.8 动态
+
+- 作品发布：`works` 置为 `published` 时写 `activity_events(kind='article', at=published_at)`。
+- 徽章派发：job 写 `kind='badge'`。
+- 读取：`excerpt` = `body` 前 60 字符（换行折叠为空格）；作品事件 join 最新统计；徽章事件 join rule + 证据作品标题。作品在 v1 无删除接口，事件不会出现悬挂引用。
+- 只含相关人，不含自己；30 条上限，无分页。
+
+### 5.9 资料编辑
+
+```
+PATCH /me { nickname, avatarColor }
+1. 校验长度 2–20、颜色在白名单（8 色）
+2. UPDATE users
+      SET nickname = $n, avatar_color = $c,
+          nickname_changed_at = CASE WHEN nickname IS DISTINCT FROM $n
+                                     THEN now() ELSE nickname_changed_at END
+    WHERE id = $uid
+      AND (nickname IS DISTINCT FROM $n
+           OR nickname_changed_at IS NULL
+           OR nickname_changed_at < now() - interval '30 days')
+```
+
+先查重名得到 409，再查锁定得到 409；并发改名靠唯一索引兜底，把唯一冲突映射为 `nickname_taken`。`initial` 在昵称变更时同步重算。
+
+## 6. 一致性与并发
+
+| 场景 | 处理 |
+| --- | --- |
+| 计数（`views / unique_views / saved_by / likes`） | 与明细写在同一事务；`UPDATE ... SET x = x + 1` 原子自增，不做「读-算-写」 |
+| 双击点赞 / 收藏 | `PUT` 切换天然非幂等，前端需去抖；后端用行锁 + 事务保证计数与明细一致 |
+| UV 并发上报 | 依赖主键冲突判定，插入成功者才加 `unique_views` |
+| 徽章 job 并发/重跑 | 唯一约束 + `ON CONFLICT DO NOTHING`；单实例调度，多副本部署时用 `pg_advisory_lock` |
+| 删除评论与回复 | 外键级联在单语句内完成；`comment_count` 在应用层同事务修正 |
+| 隔离级别 | 默认 `READ COMMITTED` 足够；无需串行化 |
+
+## 7. 鉴权与安全（对齐 [authorization.md](../feel-contracts/authorization.md)）
+
+1. 两个提取器：`AuthUser`（缺失 → 401 `unauthorized`）与 `MaybeUser`（游客为 `None`）。读接口用 `MaybeUser`，写接口用 `AuthUser`。
+2. 资源级鉴权在服务层：删除评论校验 `author_id`，不足 → 403；不得依赖前端隐藏按钮。
+3. 隐私：游客读接口不返回收藏/点赞明细；草稿对非作者返回 404（不暴露存在性）。
+4. token 只存哈希；日志不打印 token、手机号（脱敏为 `138****0000`）。
+5. 所有鉴权失败统一错误体；`moderator / owner / operator` 在 v2 引入，v1 代码预留 `403` 分支，不在路由暴露。
+6. 无跨域需求（同源部署），CORS 默认关闭；如接管理后台再按来源白名单开启。
+
+## 8. 配置、迁移与运维
+
+| 配置项 | 示例 | 说明 |
+| --- | --- | --- |
+| `DATABASE_URL` | `postgres://feel@localhost/feel` | sqlx 连接串 |
+| `BIND_ADDR` | `0.0.0.0:8080` | 监听地址 |
+| `ENABLE_DEV_API` | `true`（开发）/ `false`（生产） | 是否挂载 `/dev/*` |
+| `ENABLE_SCHEDULER` | `true` | 关闭后只跑 HTTP（多副本时仅一个副本开） |
+| `BADGE_DISPATCH_AT` | `03:00` | T+1 派发时刻（UTC） |
+| `SMS_MODE` | `mock` | v1 固定 `123456`，v1.1 切真实短信 |
+| `UV_DAY_TZ` | `UTC` | UV 日界时区（G-12 待定） |
+| `RUST_LOG` | `info,feel=debug` | 日志级别 |
+
+- 迁移：`migrations/` 顺序执行，启动时校验 `_sqlx_migrations` 一致，缺迁移直接失败退出。
+- 种子：`/dev/reset` 与集成测试共用 `seed.rs`，包含单社区、若干用户、图文/视频作品、规则集。
+- 健康检查：`GET /healthz`（不进契约，运维用）返回 DB 连通性与版本。
+- 备份：每日 `pg_dump`，`grants.snapshot` 与 `activity_events` 属不可再生数据，恢复演练覆盖。
+
+## 9. 开发演示接口
+
+- 编译特性 `dev-api` + 运行开关 `ENABLE_DEV_API` 双重控制；生产构建不编译该模块（`#[cfg(feature = "dev-api")]`），而非仅路由层隐藏（G-09）。
+- `advance-day` 与定时任务走同一 `dispatch_badges()`，保证演示即真实逻辑。
+- `simulate-reads` 只加 `unique_views`（不写 `work_view_days`），仅用于演示排序效果。
+- `reset` 需在非生产环境执行；`switch-user` 签发目标用户 token，便于前端联调。
+
+## 10. 测试策略
+
+| 层级 | 内容 |
+| --- | --- |
+| 单元 | 错误映射、评论 `parentId` 归一化、UV 日界、昵称 30 天窗口、热度排序比较器 |
+| 集成（`sqlx::test` + 临时库） | 每个端点正常路径 + 错误码；并发点赞切换；UV 并发首日；job 重跑幂等；级联删除 |
+| 契约测试 | 用 [openapi.yaml](../feel-contracts/openapi.yaml) 对运行中的服务跑 `schemathesis`（覆盖 23 个路径、schema、状态码）；与 mock 响应做字段级对比（mock 导出 JSON fixture） |
+| 数据校验 | `grants_dedupe_uq`、`users_nickname_uidx` 用「预期冲突」用例显式验证 |
+| CI | `cargo test` → `sqlx migrate run` → 启动服务 → schemathesis → 失败阻断合并 |
+
+## 11. 里程碑
+
+| 阶段 | 交付 | 验收 |
+| --- | --- | --- |
+| M1 骨架 | config / error / db / 迁移 / 健康检查 / 会话与登录登出（已实现） | `GET /session`、`POST /auth/login` 通过契约用例 |
+| M2 作品与统计 | 作品详情、社区列表、UV、收藏、点赞 | 热度排序与计数口径通过集成测试 |
+| M3 评论 | 两级楼中楼、级联删除、计数 | 深度、200 字、403 用例通过 |
+| M4 用户与反馈 | 第一印象、三档反馈、连接、我的主页 | 连接对称性、`alreadyReacted` 通过 |
+| M5 徽章 | 规则、T+1 job、徽章详情、我的徽章 | job 重跑 `granted=0`；快照不被后续统计改变 |
+| M6 动态与收尾 | 动态、dev 接口、种子数据 | 30 条上限与相关人集合通过 |
+| M7 契约门禁 | schemathesis 接入 CI、契约缺口回写 v1.1 | 契约测试 0 失败 |
+
+## 12. 契约缺口与待决问题
+
+实现过程中发现的、需要契约 owner 确认的问题。先按下方默认值实现，确认后回写 `feel-contracts`（§4 流程）。
+
+| 编号 | 问题 | 影响 | 默认实现 |
+| --- | --- | --- | --- |
+| G-01 | 根级 `security: bearerAuth` 对全部操作生效，仅 `/session`、`/auth/login` 覆盖为公开，与「游客可读」矛盾 | 按契约语义，所有读接口都需鉴权 | 读接口按业务规则开放，契约侧给 GET 补 `security: []` |
+| G-02 | `/works/{id}/save`、`POST /works/{id}/comments`、`DELETE /comments/{id}`、`PATCH /me`、`POST /users/{id}/reactions`、`POST /auth/logout` 未声明 401/403 | 契约测试无法校验未登录与越权行为 | 按错误码表返回 401/403，推动契约补声明 |
+| G-03 | `POST /works/{id}/views` 未说明是否需登录 | 游客阅读是否计 UV、是否报 401 不明确 | 允许游客，UV 只对已登录账号去重（A-04） |
+| G-04 | `CommunityArticle` schema 定义但无端点引用，社区列表返回 `Work[]` 且不含统计 | 社区卡片拿不到阅读/收藏数 | 按 `Work[]` 返回，契约 v1.1 决定是否合并 |
+| G-05 | `Work.body` 为必填，列表接口返回全文 | 列表响应体积随正文增长，推荐 20 条时明显 | 按契约返回全文，建议 v1.1 引入 `WorkSummary` |
+| G-06 | `Work` 与 `Article` 命名混用（`ArticleStats.articleId`、mock 名 `fetchMyArticles`、`simulate-reads` 的 `articleId`） | 后端 DTO 需双命名映射 | 内部统一 `work`，仅在契约要求的字段名上保留 `articleId` / `article` |
+| G-07 | `MyProfile.preview` 与 `wall` 语义未定义 | 无法实现两个数组的区分 | `preview` = 影响力前 3，`wall` = 前 20（A-02） |
+| G-08 | 评论全量返回、无分页 | 热门作品评论全量序列化 | 先加索引，v1.1 增加偏移/游标分页 |
+| G-09 | `/dev/*` 仅约定「仅开发包」，未约定后端关闭方式 | 生产误开演示接口的风险 | 编译特性 + 环境变量双重关闭 |
+| G-10 | 契约未定义登录 token 的有效期与刷新 | 前端会话失效处理不确定 | 30 天滑动过期，401 触发重新登录 |
+| G-11 | D-01 要求「停留 ≥ 10s 才计阅读」，但 `POST /works/{id}/views` 无时长字段 | 服务端无法验证停留时长，刷量拦不住 | 信任客户端；v1.1 可加 `dwellMs` 并做阈值校验 |
+| G-12 | 契约未定义「天」的时区（影响 UV 归日与 T+1 派发窗口） | 跨时区用户 UV 归属不一致，派发时刻漂移 | 统一 `UV_DAY_TZ`（默认 UTC），UV 与 job 共用 |
+| G-13 | 评论 200 字未定义计数单位（Unicode 标量 / UTF-16 code unit / 字节） | 表情与生僻字导致前后端判定不一致 | 服务端按 Unicode 标量计，契约 v1.1 明确单位 |
+| G-14 | `Session` schema 没有 `token` 字段，但契约正文写「token 由 `POST /auth/login` 返回」 | 客户端拿不到 Bearer token | 登录响应额外返回 `token`（OpenAPI 默认允许额外字段），契约 v1.1 补进 `Session` 或独立 LoginResponse |
+
+### 假设（实现先采纳，待评审）
+
+| 编号 | 假设 |
+| --- | --- |
+| A-01 | `POST /auth/login` 首次登录自动建号：默认昵称「用户+手机尾号 4 位」、`initial` 取昵称首字、`avatarColor` 按 8 色轮转；首次登录不计入 30 天改名限制 |
+| A-02 | `MyProfile.preview` 取影响力前 3 枚徽章（详情页头部展示），`wall` 取前 20 枚；两者都不可隐藏或挑选 |
+| A-03 | 草稿仅作者本人可读；他人访问返回 `404 not_found` 而非 `403` |
+| A-04 | 游客可上报阅读并计入总阅读，但不产生 UV（无账号可去重）；如需改变先定 G-03 |
+| A-05 | 反馈可改档（`feel` → `pass`）；已建立的连接不因改档而撤销（契约未定义撤销语义） |
+| A-06 | 社区成员列表上限取 50、社区代表作取 20（契约只给页面展示 5 篇的行为约束，接口不裁剪全部） |

@@ -1,0 +1,108 @@
+# feel
+
+Feel 社区服务端（Rust）。接口以 [docs/feel-contracts](docs/feel-contracts)（Git 子模块）为唯一事实来源，工程设计见 [docs/design/system-design.md](docs/design/system-design.md)。
+
+## 当前进度
+
+M1 骨架已完成：配置、数据库迁移、健康检查、会话 / 登录 / 登出。里程碑见设计文档 §11。
+
+| 端点 | 说明 |
+| --- | --- |
+| `GET /healthz` | 运维健康检查（不在契约内），DB 不通返回 503 |
+| `GET /api/v1/session` | 当前会话：`{ signedIn, user }`，游客可读 |
+| `POST /api/v1/auth/login` | 手机号登录（v1 固定验证码 `123456`），返回会话 + `token`（G-14） |
+| `POST /api/v1/auth/logout` | 使当前 Bearer token 失效，返回 204 |
+
+## 环境要求
+
+- Rust 1.85+（edition 2024；开发用 1.100）
+- PostgreSQL 14+（开发用 15.7）
+
+## 配置
+
+| 环境变量 | 必填 | 默认 | 说明 |
+| --- | --- | --- | --- |
+| `DATABASE_URL` | ✅ | — | `postgres://user:pass@host:5432/feel` |
+| `BIND_ADDR` | | `0.0.0.0:8080` | 监听地址 |
+| `SMS_MOCK_CODE` | | `123456` | v1 固定验证码 |
+| `TOKEN_TTL_DAYS` | | `30` | 会话 token 有效期 |
+| `ENABLE_DEV_API` | | `false` | `/dev/*` 演示接口开关（M6 接入） |
+| `RUST_LOG` | | `info,feel=debug` | 日志级别 |
+
+## 运行
+
+```sh
+createdb feel
+export DATABASE_URL=postgres://feel@127.0.0.1:5432/feel
+cargo run
+```
+
+PowerShell：
+
+```powershell
+$env:DATABASE_URL = 'postgres://feel@127.0.0.1:5432/feel'
+cargo run
+```
+
+启动时自动按顺序执行 `migrations/`（`sqlx::migrate!` 已编进二进制），不需要手动迁移。
+
+冒烟：
+
+```sh
+curl http://127.0.0.1:8080/healthz
+curl -X POST http://127.0.0.1:8080/api/v1/auth/login \
+  -H 'Content-Type: application/json' -d '{"phone":"13800001234"}'
+curl http://127.0.0.1:8080/api/v1/session -H 'Authorization: Bearer <token>'
+```
+
+## 测试
+
+单元测试不需要数据库；集成测试需要一个可清空的 PostgreSQL 库（会 `TRUNCATE users CASCADE`）：
+
+```sh
+export TEST_DATABASE_URL=postgres://feel@127.0.0.1:5432/feel_test
+cargo test
+```
+
+未设置 `TEST_DATABASE_URL` 时集成测试打印提示并跳过。
+
+当前：15 个单元测试 + 11 个集成测试，`cargo clippy --all-targets` 无告警。
+
+## 目录
+
+```
+src/
+├── main.rs        # 启动：配置、连接池、迁移、路由、优雅关闭
+├── config.rs      # 环境变量配置
+├── db.rs          # 连接池与迁移
+├── error.rs       # ApiError → { code, message }
+├── auth/          # token 签发校验、AuthUser / MaybeUser 提取器
+├── users/         # 用户读取、登录自动建号（A-01）
+└── api/           # 路由、DTO、时间序列化、错误体中间件
+migrations/        # 0001_init.sql：完整数据模型
+tests/m1.rs        # 会话 / 登录 / 登出集成测试
+```
+
+## 本地一次性数据库（可选）
+
+不想动系统里已有的 PostgreSQL，可以在仓库内起一个用完即弃的实例（`.dev/` 已在 `.gitignore` 中）：
+
+```powershell
+$pg = 'C:\Program Files\PostgreSQL\15\bin'
+& "$pg\initdb.exe" -D .dev\pgdata -U feel -A trust -E UTF8
+& "$pg\postgres.exe" -D .dev\pgdata -p 55432        # 前台运行，Ctrl+C 停止
+& "$pg\createdb.exe" -h 127.0.0.1 -p 55432 -U feel feel
+& "$pg\createdb.exe" -h 127.0.0.1 -p 55432 -U feel feel_test
+```
+
+对应 `DATABASE_URL=postgres://feel@127.0.0.1:55432/feel`。
+
+## 已知契约缺口
+
+实现过程中发现的契约问题（G-01…G-14）与默认实现记录在设计文档 §12，确认后回写 `docs/feel-contracts`。
+
+## 文档
+
+- [docs/README.md](docs/README.md)：文档目录
+- [docs/design/system-design.md](docs/design/system-design.md)：服务端工程设计
+- [docs/feel-contracts](docs/feel-contracts)：接口契约子模块

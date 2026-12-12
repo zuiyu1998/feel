@@ -1,0 +1,149 @@
+//! HTTP 层：路由、状态、M1 的会话与登录登出端点。
+
+use std::sync::Arc;
+
+use axum::extract::{FromRequest, Request, State};
+use axum::http::header::CONTENT_TYPE;
+use axum::http::{HeaderMap, HeaderValue, StatusCode};
+use axum::response::Response;
+use axum::routing::{get, post};
+use axum::{Json, Router};
+use serde::de::DeserializeOwned;
+use sqlx::PgPool;
+use tower_http::trace::TraceLayer;
+
+use crate::auth::{self, AuthUser, MaybeUser};
+use crate::config::Config;
+use crate::error::ApiError;
+use crate::users;
+
+pub mod dto;
+pub mod ts;
+
+pub use dto::{Health, LoginRequest, Session};
+
+#[derive(Clone)]
+pub struct AppState {
+    pub config: Arc<Config>,
+    pub pool: PgPool,
+}
+
+impl AppState {
+    pub fn new(config: Config, pool: PgPool) -> Self {
+        Self {
+            config: Arc::new(config),
+            pool,
+        }
+    }
+}
+
+pub fn router(state: AppState) -> Router {
+    let api = Router::new()
+        .route("/session", get(get_session))
+        .route("/auth/login", post(login))
+        .route("/auth/logout", post(logout));
+
+    Router::new()
+        .route("/healthz", get(healthz))
+        .nest("/api/v1", api)
+        .layer(axum::middleware::map_response(with_json_charset))
+        .layer(TraceLayer::new_for_http())
+        .with_state(state)
+}
+
+/// 契约 §1 通用约定：`application/json; charset=utf-8`；axum 默认不带 charset。
+async fn with_json_charset(mut response: Response) -> Response {
+    let is_json = response
+        .headers()
+        .get(CONTENT_TYPE)
+        .and_then(|value| value.to_str().ok())
+        .is_some_and(|value| value.starts_with("application/json"));
+    if is_json {
+        response.headers_mut().insert(
+            CONTENT_TYPE,
+            HeaderValue::from_static("application/json; charset=utf-8"),
+        );
+    }
+    response
+}
+
+/// 运维健康检查（不在契约内）：DB 不通返回 503。
+async fn healthz(State(state): State<AppState>) -> (StatusCode, Json<Health>) {
+    let db_up = sqlx::query_scalar::<_, i32>("SELECT 1")
+        .fetch_one(&state.pool)
+        .await
+        .is_ok();
+    let health = Health {
+        status: if db_up { "ok" } else { "degraded" },
+        db: if db_up { "up" } else { "down" },
+        version: env!("CARGO_PKG_VERSION"),
+    };
+    let status = if db_up {
+        StatusCode::OK
+    } else {
+        StatusCode::SERVICE_UNAVAILABLE
+    };
+    (status, Json(health))
+}
+
+/// `GET /session`：游客可读，返回 `{ signedIn, user }`。
+async fn get_session(MaybeUser(user): MaybeUser) -> Json<Session> {
+    Json(Session {
+        signed_in: user.is_some(),
+        user: user.map(Into::into),
+        token: None,
+    })
+}
+
+/// 请求体解析失败也要返回契约错误体 `{ code, message }`（axum 默认是纯文本）。
+pub struct ApiJson<T>(pub T);
+
+impl<S, T> FromRequest<S> for ApiJson<T>
+where
+    T: DeserializeOwned,
+    S: Send + Sync,
+{
+    type Rejection = ApiError;
+
+    async fn from_request(request: Request, state: &S) -> Result<Self, Self::Rejection> {
+        let Json(value) = Json::<T>::from_request(request, state).await?;
+        Ok(ApiJson(value))
+    }
+}
+
+/// `POST /auth/login`：手机号 + 固定验证码，成功返回会话与 Bearer token（G-14）。
+async fn login(
+    State(state): State<AppState>,
+    ApiJson(request): ApiJson<LoginRequest>,
+) -> Result<Json<Session>, ApiError> {
+    let phone = auth::normalize_phone(&request.phone)?;
+
+    if let Some(code) = request.code.as_deref()
+        && code.trim() != state.config.sms_mock_code
+    {
+        return Err(ApiError::InvalidCode);
+    }
+
+    let user = users::find_or_create_by_phone(&state.pool, &phone).await?;
+    let token = auth::issue_token(&state.pool, &user.id, state.config.token_ttl_days).await?;
+
+    Ok(Json(Session {
+        signed_in: true,
+        user: Some(user.into_dto()),
+        token: Some(token),
+    }))
+}
+
+/// `POST /auth/logout`：使当前 token 失效，返回 204。
+async fn logout(
+    State(state): State<AppState>,
+    _user: AuthUser,
+    headers: HeaderMap,
+) -> Result<StatusCode, ApiError> {
+    let token = auth::bearer_from_headers(&headers).ok_or(ApiError::Unauthorized)?;
+    sqlx::query("DELETE FROM session_tokens WHERE token_hash = $1")
+        .bind(auth::hash_token(&token))
+        .execute(&state.pool)
+        .await?;
+    Ok(StatusCode::NO_CONTENT)
+}
