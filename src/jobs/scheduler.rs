@@ -36,6 +36,14 @@ pub fn spawn(pool: PgPool, hour: u8, minute: u8) {
                 Ok(report) => tracing::info!(granted = report.granted, "T+1 徽章派发完成"),
                 Err(error) => tracing::error!(%error, "T+1 徽章派发失败"),
             }
+            match crate::jobs::reconcile_stats::run(&pool).await {
+                Ok(report) => tracing::info!(
+                    checked = report.checked,
+                    drifted = report.drifted,
+                    "计数核对完成"
+                ),
+                Err(error) => tracing::error!(%error, "计数核对失败"),
+            }
         }
     });
 }

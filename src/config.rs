@@ -18,6 +18,8 @@ pub struct Config {
     pub badge_dispatch_at: (u8, u8),
     /// 每分钟每 token/IP 的请求上限；0 表示关闭限流。
     pub rate_limit_per_minute: u32,
+    /// UV 日界时区偏移（分钟），例如 +08:00 = 480；默认 0（UTC）。
+    pub uv_day_offset_minutes: i32,
 }
 
 #[derive(Debug, thiserror::Error)]
@@ -98,6 +100,14 @@ impl Config {
             None => 120,
         };
 
+        let uv_day_offset_minutes = match get("UV_DAY_TZ") {
+            Some(value) => parse_utc_offset(&value).ok_or(ConfigError::Invalid {
+                name: "UV_DAY_TZ",
+                value,
+            })?,
+            None => 0,
+        };
+
         Ok(Self {
             database_url,
             bind_addr,
@@ -107,6 +117,7 @@ impl Config {
             enable_scheduler,
             badge_dispatch_at,
             rate_limit_per_minute,
+            uv_day_offset_minutes,
         })
     }
 }
@@ -117,6 +128,26 @@ fn parse_hh_mm(value: &str) -> Option<(u8, u8)> {
     let hour: u8 = hour.parse().ok()?;
     let minute: u8 = minute.parse().ok()?;
     (hour < 24 && minute < 60).then_some((hour, minute))
+}
+
+/// 解析 UV 日界时区：`UTC` 或 `+08:00` / `-05:00`（范围 -12:00..=+14:00）。
+fn parse_utc_offset(value: &str) -> Option<i32> {
+    let value = value.trim();
+    if value.eq_ignore_ascii_case("utc") {
+        return Some(0);
+    }
+    let (sign, rest) = match value.as_bytes().first()? {
+        b'+' => (1, &value[1..]),
+        b'-' => (-1, &value[1..]),
+        _ => return None,
+    };
+    let (hour, minute) = rest.split_once(':')?;
+    let hour: i32 = hour.parse().ok()?;
+    let minute: i32 = minute.parse().ok()?;
+    if !(0..=14).contains(&hour) || !(0..60).contains(&minute) || (hour == 14 && minute != 0) {
+        return None;
+    }
+    Some(sign * (hour * 60 + minute))
 }
 
 #[cfg(test)]
@@ -150,6 +181,29 @@ mod tests {
         assert!(config.enable_scheduler);
         assert_eq!(config.badge_dispatch_at, (3, 0));
         assert_eq!(config.rate_limit_per_minute, 120);
+        assert_eq!(config.uv_day_offset_minutes, 0);
+    }
+
+    #[test]
+    fn parses_uv_day_timezone() {
+        let config = cfg(&[("DATABASE_URL", "x"), ("UV_DAY_TZ", "+08:00")]).unwrap();
+        assert_eq!(config.uv_day_offset_minutes, 480);
+        let config = cfg(&[("DATABASE_URL", "x"), ("UV_DAY_TZ", "-05:30")]).unwrap();
+        assert_eq!(config.uv_day_offset_minutes, -330);
+        let config = cfg(&[("DATABASE_URL", "x"), ("UV_DAY_TZ", "UTC")]).unwrap();
+        assert_eq!(config.uv_day_offset_minutes, 0);
+        for bad in ["+15:00", "+08:60", "0800", "Asia/Shanghai"] {
+            assert!(
+                matches!(
+                    cfg(&[("DATABASE_URL", "x"), ("UV_DAY_TZ", bad)]),
+                    Err(ConfigError::Invalid {
+                        name: "UV_DAY_TZ",
+                        ..
+                    })
+                ),
+                "{bad} 应被拒绝"
+            );
+        }
     }
 
     #[test]

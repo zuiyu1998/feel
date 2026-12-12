@@ -58,30 +58,44 @@ pub fn excerpt(body: &str) -> String {
     normalized.trim().chars().take(EXCERPT_CHARS).collect()
 }
 
-/// 动态流：只含「已连接 ∪ 我反馈过 ∪ 反馈过我」的人（不含自己），时间倒序 30 条。
-pub async fn feed(pool: &PgPool, viewer_id: &str) -> Result<Vec<ActivityEvent>, sqlx::Error> {
+/// 动态流：只含「已连接 ∪ 我反馈过 ∪ 反馈过我」的人（不含自己），时间倒序（keyset 分页）。
+pub async fn feed(
+    pool: &PgPool,
+    viewer_id: &str,
+    limit: Option<i64>,
+    before: Option<(&OffsetDateTime, &str)>,
+) -> Result<Vec<ActivityEvent>, sqlx::Error> {
+    let (at, id) = match before {
+        Some((at, id)) => (Some(*at), Some(id)),
+        None => (None, None),
+    };
     let rows = sqlx::query_as::<_, FeedRow>(
         "WITH people AS ( \
              SELECT user_b AS id FROM connections WHERE user_a = $1 \
              UNION SELECT user_a FROM connections WHERE user_b = $1 \
              UNION SELECT target_id FROM reactions WHERE user_id = $1 \
              UNION SELECT user_id FROM reactions WHERE target_id = $1 \
+         ), events AS ( \
+             SELECT 'article'::activity_kind AS kind, w.id AS ref_id, w.published_at AS at, \
+                    w.author_id AS user_id \
+             FROM works w \
+             WHERE w.status = 'published' AND w.published_at IS NOT NULL \
+               AND w.author_id IN (SELECT id FROM people) \
+             UNION ALL \
+             SELECT 'badge'::activity_kind AS kind, g.id AS ref_id, g.awarded_at AS at, \
+                    g.user_id \
+             FROM grants g \
+             WHERE g.user_id IN (SELECT id FROM people) \
          ) \
-         SELECT 'article'::activity_kind AS kind, w.id AS ref_id, w.published_at AS at, \
-                w.author_id AS user_id \
-         FROM works w \
-         WHERE w.status = 'published' AND w.published_at IS NOT NULL \
-           AND w.author_id IN (SELECT id FROM people) \
-         UNION ALL \
-         SELECT 'badge'::activity_kind AS kind, g.id AS ref_id, g.awarded_at AS at, \
-                g.user_id \
-         FROM grants g \
-         WHERE g.user_id IN (SELECT id FROM people) \
-         ORDER BY at DESC, ref_id \
-         LIMIT $2",
+         SELECT kind, ref_id, at, user_id FROM events \
+         WHERE ($2::timestamptz IS NULL OR (at, ref_id) < ($2, $3::text)) \
+         ORDER BY at DESC, ref_id DESC \
+         LIMIT $4",
     )
     .bind(viewer_id)
-    .bind(ACTIVITY_LIMIT)
+    .bind(at)
+    .bind(id)
+    .bind(limit)
     .fetch_all(pool)
     .await?;
 
@@ -147,6 +161,34 @@ pub async fn feed(pool: &PgPool, viewer_id: &str) -> Result<Vec<ActivityEvent>, 
     }
 
     Ok(events)
+}
+
+/// 解析动态游标：事件 id（`article:a1` / `badge:grant-6`）→ 该事件时间。
+pub async fn cursor_time(
+    event_id: &str,
+    pool: &PgPool,
+) -> Result<Option<OffsetDateTime>, sqlx::Error> {
+    let Some((kind, ref_id)) = event_id.split_once(':') else {
+        return Ok(None);
+    };
+    let at = match kind {
+        "article" => {
+            sqlx::query_scalar::<_, OffsetDateTime>(
+                "SELECT published_at FROM works WHERE id = $1 AND status = 'published'",
+            )
+            .bind(ref_id)
+            .fetch_optional(pool)
+            .await?
+        }
+        "badge" => {
+            sqlx::query_scalar::<_, OffsetDateTime>("SELECT awarded_at FROM grants WHERE id = $1")
+                .bind(ref_id)
+                .fetch_optional(pool)
+                .await?
+        }
+        _ => None,
+    };
+    Ok(at)
 }
 
 fn kind_prefix(kind: ActivityKind) -> &'static str {

@@ -5,14 +5,15 @@ use axum::extract::State;
 use axum::http::StatusCode;
 
 use crate::api::ApiJson;
+use crate::api::cursor::PageQuery;
 use crate::api::dto::{
-    CommunityMember, CreateWorkRequest, LikeState, SaveState, UpdateWorkRequest, ViewCounted, Work,
-    WorkView,
+    CommunityMember, CreateWorkRequest, LikeState, MyWorksQuery, SaveState, UpdateWorkRequest,
+    ViewCounted, Work, WorkView,
 };
 use crate::api::{AppState, PathId};
 use crate::auth::{AuthUser, MaybeUser};
 use crate::error::ApiError;
-use crate::works::{self, DraftInput, DraftPatch};
+use crate::works::{self, DraftInput, DraftPatch, MyWorksStatus};
 
 /// `POST /works`：创建草稿（契约 v1.2）。
 pub async fn create_work(
@@ -77,8 +78,24 @@ pub async fn community_members(
 }
 
 /// `GET /community/works`：已发布，按发布时间倒序。
-pub async fn community_works(State(state): State<AppState>) -> Result<Json<Vec<Work>>, ApiError> {
-    let works = works::published_works(&state.pool, works::COMMUNITY_LIMIT).await?;
+pub async fn community_works(
+    State(state): State<AppState>,
+    query: PageQuery,
+) -> Result<Json<Vec<Work>>, ApiError> {
+    let limit = query.limit(Some(works::COMMUNITY_LIMIT))?;
+    let before = match query.cursor_id() {
+        Some(id) => match works::cursor_time_published(&state.pool, id).await? {
+            Some(at) => Some((at, id.to_owned())),
+            None => return Ok(Json(Vec::new())),
+        },
+        None => None,
+    };
+    let works = works::published_works(
+        &state.pool,
+        limit,
+        before.as_ref().map(|(at, id)| (at, id.as_str())),
+    )
+    .await?;
     Ok(Json(works.into_iter().map(Work::from).collect()))
 }
 
@@ -88,12 +105,33 @@ pub async fn recommended_works(State(state): State<AppState>) -> Result<Json<Vec
     Ok(Json(works.into_iter().map(Work::from).collect()))
 }
 
-/// `GET /me/works`：我的已发布作品。
+/// `GET /me/works`：我的作品，支持 status 过滤与 keyset 分页（契约 v1.3）。
 pub async fn my_works(
     State(state): State<AppState>,
     AuthUser(user): AuthUser,
+    query: MyWorksQuery,
 ) -> Result<Json<Vec<Work>>, ApiError> {
-    let works = works::my_works(&state.pool, &user.id, works::MY_WORKS_LIMIT).await?;
+    let status = match query.status.as_deref() {
+        None => MyWorksStatus::Published,
+        Some(value) => MyWorksStatus::parse(value)
+            .ok_or(ApiError::Invalid("status 只能是 published / draft / all"))?,
+    };
+    let limit = query.page.limit(Some(works::MY_WORKS_LIMIT))?;
+    let before = match query.page.cursor_id() {
+        Some(id) => match works::cursor_time_mine(&state.pool, id, &user.id, status).await? {
+            Some(at) => Some((at, id.to_owned())),
+            None => return Ok(Json(Vec::new())),
+        },
+        None => None,
+    };
+    let works = works::my_works(
+        &state.pool,
+        &user.id,
+        status,
+        limit,
+        before.as_ref().map(|(at, id)| (at, id.as_str())),
+    )
+    .await?;
     Ok(Json(works.into_iter().map(Work::from).collect()))
 }
 
@@ -120,7 +158,8 @@ pub async fn record_view(
 ) -> Result<Json<ViewCounted>, ApiError> {
     works::require_published(&state.pool, &id).await?;
     let viewer = user.as_ref().map(|user| user.id.as_str());
-    let counted = works::record_view(&state.pool, &id, viewer).await?;
+    let counted =
+        works::record_view(&state.pool, &id, viewer, state.config.uv_day_offset_minutes).await?;
     Ok(Json(ViewCounted { counted }))
 }
 

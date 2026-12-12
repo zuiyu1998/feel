@@ -53,22 +53,42 @@ fn to_dto(row: &CommentRow, author: &UserRow) -> Comment {
 }
 
 /// 评论列表：一级按时间倒序，回复按时间正序（§5.4）。
-pub async fn list_threads(pool: &PgPool, work_id: &str) -> Result<Vec<CommentThread>, sqlx::Error> {
+pub async fn list_threads(
+    pool: &PgPool,
+    work_id: &str,
+    limit: Option<i64>,
+    before: Option<(&OffsetDateTime, &str)>,
+) -> Result<Vec<CommentThread>, sqlx::Error> {
+    let (at, id) = match before {
+        Some((at, id)) => (Some(*at), Some(id)),
+        None => (None, None),
+    };
     let roots = sqlx::query_as::<_, CommentRow>(
-        "SELECT * FROM comments WHERE work_id = $1 AND parent_id IS NULL \
-         ORDER BY created_at DESC, id",
+        "SELECT * FROM comments \
+         WHERE work_id = $1 AND parent_id IS NULL \
+           AND ($2::timestamptz IS NULL OR (created_at, id) < ($2, $3::text)) \
+         ORDER BY created_at DESC, id DESC \
+         LIMIT $4",
     )
     .bind(work_id)
+    .bind(at)
+    .bind(id)
+    .bind(limit)
     .fetch_all(pool)
     .await?;
 
-    let replies = sqlx::query_as::<_, CommentRow>(
-        "SELECT * FROM comments WHERE work_id = $1 AND parent_id IS NOT NULL \
-         ORDER BY created_at ASC, id",
-    )
-    .bind(work_id)
-    .fetch_all(pool)
-    .await?;
+    let root_ids: Vec<String> = roots.iter().map(|root| root.id.clone()).collect();
+    let replies = if root_ids.is_empty() {
+        Vec::new()
+    } else {
+        sqlx::query_as::<_, CommentRow>(
+            "SELECT * FROM comments WHERE parent_id = ANY($1) \
+             ORDER BY created_at ASC, id",
+        )
+        .bind(&root_ids)
+        .fetch_all(pool)
+        .await?
+    };
 
     let mut author_ids: Vec<String> = roots
         .iter()
@@ -100,6 +120,22 @@ pub async fn list_threads(pool: &PgPool, work_id: &str) -> Result<Vec<CommentThr
         });
     }
     Ok(threads)
+}
+
+/// 解析评论游标：一级评论 id → 创建时间。
+pub async fn cursor_time(
+    pool: &PgPool,
+    work_id: &str,
+    comment_id: &str,
+) -> Result<Option<OffsetDateTime>, sqlx::Error> {
+    sqlx::query_scalar::<_, OffsetDateTime>(
+        "SELECT created_at FROM comments \
+         WHERE id = $1 AND work_id = $2 AND parent_id IS NULL",
+    )
+    .bind(comment_id)
+    .bind(work_id)
+    .fetch_optional(pool)
+    .await
 }
 
 /// 发表评论或回复。

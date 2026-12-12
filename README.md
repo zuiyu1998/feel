@@ -4,7 +4,7 @@ Feel 社区服务端（Rust）。接口以 [docs/feel-contracts](docs/feel-contr
 
 ## 当前进度
 
-M1–M6 全部完成：契约的 23 个路径 / 25 个操作已全部实现。里程碑见设计文档 §11。
+M1–M6 + P0/P1 已完成：契约 v1.3 的 25 个路径 / 28 个操作全部实现，含作品发布、限流、分页与草稿列表。
 
 | 端点 | 说明 |
 | --- | --- |
@@ -13,7 +13,7 @@ M1–M6 全部完成：契约的 23 个路径 / 25 个操作已全部实现。�
 | `POST /api/v1/auth/login` | 手机号登录（v1 固定验证码 `123456`），返回会话 + `token`（G-14） |
 | `POST /api/v1/auth/logout` | 使当前 Bearer token 失效，返回 204 |
 | `GET /api/v1/community/members` | 社区成员，最近活跃倒序，登录后不含自己 |
-| `GET /api/v1/community/works` | 社区代表作，已发布按发布时间倒序 |
+| `GET /api/v1/community/works` | 社区代表作，已发布按发布时间倒序；`?limit&cursor` 分页 |
 | `GET /api/v1/community/works/recommended` | 推荐，热度 = 去重阅读 + 收藏 × 5，最多 20 |
 | `GET /api/v1/works/{id}` | 作品详情：作者、统计、我的收藏/点赞态；草稿仅作者可见 |
 | `POST /api/v1/works` | 创建草稿（标题 1–100 字、正文 ≤20000 字、视频需时长） |
@@ -22,8 +22,8 @@ M1–M6 全部完成：契约的 23 个路径 / 25 个操作已全部实现。�
 | `POST /api/v1/works/{id}/views` | 记录阅读：总阅读 +1，UV 同账号同天只计一次 |
 | `PUT /api/v1/works/{id}/save` | 收藏幂等切换（需登录） |
 | `PUT /api/v1/works/{id}/like` | 点赞幂等切换，游客 401 `like_requires_login` |
-| `GET /api/v1/me/works` | 我的已发布作品（需登录） |
-| `GET /api/v1/works/{id}/comments` | 评论：一级倒序 + 回复正序，游客可读 |
+| `GET /api/v1/me/works` | 我的作品（需登录）；`?status=published\|draft\|all` + `?limit&cursor` |
+| `GET /api/v1/works/{id}/comments` | 评论：一级倒序 + 回复正序，游客可读；`?limit&cursor` 分页 |
 | `POST /api/v1/works/{id}/comments` | 发表评论 / 回复（1–200 字；回复的回复归一到一级评论） |
 | `DELETE /api/v1/comments/{id}` | 删除自己的评论；一级评论级联删除回复 |
 | `GET /api/v1/me` | 我的主页：资料 + 徽章预览（前 3）/ 墙（前 20）+ 统计 |
@@ -32,7 +32,7 @@ M1–M6 全部完成：契约的 23 个路径 / 25 个操作已全部实现。�
 | `POST /api/v1/users/{id}/reactions` | 三档反馈（feel / want / pass），双向 feel/want 即连接 |
 | `GET /api/v1/me/badges` | 我的徽章，影响力降序最多 20 |
 | `GET /api/v1/badges/{grantId}` | 徽章详情：规则 + 证据作品 + 派发快照 |
-| `GET /api/v1/activity` | 动态：已连接/互动过的人的作品与徽章事件，倒序最多 30 条 |
+| `GET /api/v1/activity` | 动态：已连接/互动过的人的作品与徽章事件，倒序；`?limit&cursor` 分页 |
 | `POST /api/v1/dev/simulate-reads` | 演示：模拟阅读（仅开发包） |
 | `POST /api/v1/dev/advance-day` | 演示：触发 T+1 派发（仅开发包） |
 | `POST /api/v1/dev/reset` | 演示：重置种子数据（仅开发包） |
@@ -56,6 +56,7 @@ M1–M6 全部完成：契约的 23 个路径 / 25 个操作已全部实现。�
 | `ENABLE_SCHEDULER` | | `true` | 是否启用进程内 T+1 派发任务 |
 | `BADGE_DISPATCH_AT` | | `03:00` | T+1 派发时刻（UTC，`HH:MM`） |
 | `RATE_LIMIT_PER_MINUTE` | | `120` | 每 token/IP 每分钟请求上限；`0` 关闭限流 |
+| `UV_DAY_TZ` | | `UTC` | UV 归日时区（固定偏移，如 `+08:00`） |
 | `ENABLE_DEV_API` | | `false` | `/dev/*` 演示接口开关（M6 接入） |
 | `RUST_LOG` | | `info,feel=debug` | 日志级别 |
 
@@ -128,7 +129,7 @@ cargo test
 
 未设置 `TEST_DATABASE_URL` 时集成测试打印提示并跳过。
 
-当前：29 个单元测试 + 62 个集成测试（`tests/m1.rs`~`m6.rs`、`tests/publish.rs`），`cargo clippy --all-targets` 无告警。
+当前：32 个单元测试 + 68 个集成测试（`tests/m1.rs`~`m6.rs`、`publish.rs`、`p1.rs`），`cargo clippy --all-targets` 无告警。
 
 ## 契约测试（schemathesis）
 
@@ -183,6 +184,7 @@ tests/m4.rs        # 我的主页 / 资料编辑 / 第一印象 / 反馈与连�
 tests/m5.rs        # 徽章详情 / 我的徽章 / T+1 派发幂等与快照
 tests/m6.rs        # 动态流（相关人 / 排序 / 上限）与 dev 接口
 tests/publish.rs   # 发布链路（创建草稿 / 编辑 / 发布 / 限流）
+tests/p1.rs        # 草稿列表 / keyset 分页 / 计数核对 / UV 日界
 Dockerfile         # 多阶段构建（依赖层缓存、非 root、健康检查）
 compose.yaml       # app + postgres 一键部署
 scripts/           # 契约测试入口（sh / ps1）

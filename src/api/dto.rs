@@ -333,6 +333,30 @@ pub struct ActivityEvent {
     pub badge: Option<ActivityBadge>,
 }
 
+/// `GET /me/works` 的查询参数（契约 v1.3）。
+#[derive(Debug, Default)]
+pub struct MyWorksQuery {
+    pub status: Option<String>,
+    pub page: crate::api::cursor::PageQuery,
+}
+
+impl<S: Send + Sync> axum::extract::FromRequestParts<S> for MyWorksQuery {
+    type Rejection = crate::error::ApiError;
+
+    async fn from_request_parts(
+        parts: &mut axum::http::request::Parts,
+        _state: &S,
+    ) -> Result<Self, Self::Rejection> {
+        let pairs = crate::api::cursor::parse_query(parts.uri.query());
+        let status = match crate::api::cursor::query_value(&pairs, "status") {
+            Some(Some(value)) if !value.is_empty() => Some(value),
+            _ => None,
+        };
+        let page = crate::api::cursor::page_from_pairs(&pairs)?;
+        Ok(MyWorksQuery { status, page })
+    }
+}
+
 /// `/dev/simulate-reads` 请求体。
 #[derive(Debug, Deserialize)]
 #[serde(rename_all = "camelCase")]

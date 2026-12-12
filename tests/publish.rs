@@ -296,6 +296,7 @@ async fn rate_limit_returns_429() {
         enable_scheduler: false,
         badge_dispatch_at: (3, 0),
         rate_limit_per_minute: 2,
+        uv_day_offset_minutes: 0,
     };
     let app = rate_limited_app(&config, pool);
 

@@ -216,14 +216,40 @@ pub async fn is_liked(pool: &PgPool, work_id: &str, user_id: &str) -> Result<boo
     Ok(found.is_some())
 }
 
-/// 社区代表作：已发布、按发布时间倒序。
-pub async fn published_works(pool: &PgPool, limit: i64) -> Result<Vec<WorkRow>, sqlx::Error> {
+/// 社区代表作：已发布、按发布时间倒序（keyset 分页）。
+pub async fn published_works(
+    pool: &PgPool,
+    limit: Option<i64>,
+    before: Option<(&OffsetDateTime, &str)>,
+) -> Result<Vec<WorkRow>, sqlx::Error> {
+    let (at, id) = match before {
+        Some((at, id)) => (Some(*at), Some(id)),
+        None => (None, None),
+    };
     sqlx::query_as::<_, WorkRow>(
-        "SELECT * FROM works WHERE status = 'published' \
-         ORDER BY published_at DESC, id LIMIT $1",
+        "SELECT w.* FROM works w \
+         WHERE w.status = 'published' \
+           AND ($1::timestamptz IS NULL OR (w.published_at, w.id) < ($1, $2::text)) \
+         ORDER BY w.published_at DESC, w.id DESC \
+         LIMIT $3",
     )
+    .bind(at)
+    .bind(id)
     .bind(limit)
     .fetch_all(pool)
+    .await
+}
+
+/// 解析「社区代表作」的游标：作品 id → 发布时间；不存在返回 `None`（按没有更多数据处理）。
+pub async fn cursor_time_published(
+    pool: &PgPool,
+    work_id: &str,
+) -> Result<Option<OffsetDateTime>, sqlx::Error> {
+    sqlx::query_scalar::<_, OffsetDateTime>(
+        "SELECT published_at FROM works WHERE id = $1 AND status = 'published'",
+    )
+    .bind(work_id)
+    .fetch_optional(pool)
     .await
 }
 
@@ -242,20 +268,78 @@ pub async fn recommended_works(pool: &PgPool, limit: i64) -> Result<Vec<WorkRow>
     .await
 }
 
-/// 我的作品：当前用户已发布作品，按发布时间倒序。
+/// `GET /me/works` 的 status 过滤。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum MyWorksStatus {
+    Published,
+    Draft,
+    All,
+}
+
+impl MyWorksStatus {
+    pub fn parse(value: &str) -> Option<Self> {
+        match value {
+            "published" => Some(Self::Published),
+            "draft" => Some(Self::Draft),
+            "all" => Some(Self::All),
+            _ => None,
+        }
+    }
+
+    fn parts(self) -> (&'static str, &'static str) {
+        match self {
+            Self::Published => ("w.status = 'published'", "w.published_at"),
+            Self::Draft => ("w.status = 'draft'", "w.updated_at"),
+            Self::All => ("TRUE", "COALESCE(w.published_at, w.updated_at)"),
+        }
+    }
+}
+
+/// 我的作品：支持 status 过滤与 keyset 分页（契约 v1.3）。
 pub async fn my_works(
     pool: &PgPool,
     user_id: &str,
-    limit: i64,
+    status: MyWorksStatus,
+    limit: Option<i64>,
+    before: Option<(&OffsetDateTime, &str)>,
 ) -> Result<Vec<WorkRow>, sqlx::Error> {
-    sqlx::query_as::<_, WorkRow>(
-        "SELECT * FROM works WHERE author_id = $1 AND status = 'published' \
-         ORDER BY published_at DESC, id LIMIT $2",
-    )
-    .bind(user_id)
-    .bind(limit)
-    .fetch_all(pool)
-    .await
+    let (filter, sort) = status.parts();
+    let (at, id) = match before {
+        Some((at, id)) => (Some(*at), Some(id)),
+        None => (None, None),
+    };
+    let sql = format!(
+        "SELECT w.* FROM works w \
+         WHERE w.author_id = $1 AND {filter} \
+           AND ($2::timestamptz IS NULL OR ({sort}, w.id) < ($2, $3::text)) \
+         ORDER BY {sort} DESC, w.id DESC \
+         LIMIT $4"
+    );
+    sqlx::query_as::<_, WorkRow>(&sql)
+        .bind(user_id)
+        .bind(at)
+        .bind(id)
+        .bind(limit)
+        .fetch_all(pool)
+        .await
+}
+
+/// 解析「我的作品」的游标：作品 id → 对应排序时间。
+/// 解析「我的作品」的游标：作品 id → 对应排序时间；不存在返回 `None`。
+pub async fn cursor_time_mine(
+    pool: &PgPool,
+    work_id: &str,
+    user_id: &str,
+    status: MyWorksStatus,
+) -> Result<Option<OffsetDateTime>, sqlx::Error> {
+    let (filter, sort) = status.parts();
+    let sql =
+        format!("SELECT {sort} FROM works w WHERE w.id = $1 AND w.author_id = $2 AND {filter}");
+    sqlx::query_scalar::<_, OffsetDateTime>(&sql)
+        .bind(work_id)
+        .bind(user_id)
+        .fetch_optional(pool)
+        .await
 }
 
 /// 社区成员：按最近活跃倒序，不含自己（游客时 `viewer` 为 `None`）。
@@ -279,9 +363,11 @@ pub async fn community_members(
     .await
 }
 
-/// UV 的「天」：契约未定义时区（G-12），先用 UTC。
-pub fn uv_day(now: OffsetDateTime) -> time::Date {
-    now.to_offset(time::UtcOffset::UTC).date()
+/// UV 的「天」：按配置的日界时区归日（契约 v1.3，默认 UTC）。
+pub fn uv_day(now: OffsetDateTime, offset_minutes: i32) -> time::Date {
+    let offset =
+        time::UtcOffset::from_whole_seconds(offset_minutes * 60).unwrap_or(time::UtcOffset::UTC);
+    now.to_offset(offset).date()
 }
 
 /// 记录一次阅读：总阅读每次 +1；登录用户的 UV 同账号同天只计一次。
@@ -289,6 +375,7 @@ pub async fn record_view(
     pool: &PgPool,
     work_id: &str,
     viewer: Option<&str>,
+    uv_day_offset_minutes: i32,
 ) -> Result<bool, sqlx::Error> {
     let mut tx = pool.begin().await?;
     sqlx::query("UPDATE article_stats SET views = views + 1 WHERE article_id = $1")
@@ -304,7 +391,7 @@ pub async fn record_view(
         )
         .bind(work_id)
         .bind(user_id)
-        .bind(uv_day(OffsetDateTime::now_utc()))
+        .bind(uv_day(OffsetDateTime::now_utc(), uv_day_offset_minutes))
         .execute(&mut *tx)
         .await?
         .rows_affected();
@@ -595,18 +682,19 @@ mod tests {
     use time::macros::datetime;
 
     #[test]
-    fn uv_day_uses_utc() {
-        // 北京时间 2026-12-13 00:30 仍是 UTC 的 12-12
+    fn uv_day_uses_configured_offset() {
+        // 北京时间 2026-12-13 00:30，在 UTC 属 12-12、在 +08:00 属 12-13
         let beijing_late = datetime!(2026-12-13 00:30:00 +08:00);
-        assert_eq!(uv_day(beijing_late).to_string(), "2026-12-12");
+        assert_eq!(uv_day(beijing_late, 0).to_string(), "2026-12-12");
+        assert_eq!(uv_day(beijing_late, 480).to_string(), "2026-12-13");
 
         // UTC 23:59 与 00:01 分属两天
         assert_eq!(
-            uv_day(datetime!(2026-12-12 23:59:00 UTC)).to_string(),
+            uv_day(datetime!(2026-12-12 23:59:00 UTC), 0).to_string(),
             "2026-12-12"
         );
         assert_eq!(
-            uv_day(datetime!(2026-12-13 00:01:00 UTC)).to_string(),
+            uv_day(datetime!(2026-12-13 00:01:00 UTC), 0).to_string(),
             "2026-12-13"
         );
     }

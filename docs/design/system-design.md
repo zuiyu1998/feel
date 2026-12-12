@@ -405,7 +405,7 @@ COMMIT;
 返回 { counted: 是否首次(账号, 作品, 天) };
 ```
 
-- `view_day` 的日界：契约未定义时区，实现先取 **UTC 日**（`(now at time zone 'UTC')::date`），并在契约补齐前作为常量 `UV_DAY_TZ` 可配置（G-12）。
+- `view_day` 的日界：按配置的 `UV_DAY_TZ`（默认 UTC，可设 `+08:00` 等固定偏移）归日；契约 v1.3 已注明该语义（G-12 已解决）。
 - 总阅读 `views` 每次调用 +1（含同日重复），与「总阅读 / 去重阅读」口径一致。
 - 作品必须为 `published`，否则 404。
 
@@ -440,7 +440,7 @@ COMMIT;
 
 | 列表 | SQL 要点 |
 | --- | --- |
-| 推荐 | `JOIN article_stats ORDER BY unique_views + saved_by*5 DESC, published_at DESC LIMIT 20`；同分用 `published_at`、再以 `id` 保证稳定 |
+| 推荐 | `JOIN article_stats ORDER BY unique_views + saved_by*5 DESC, published_at DESC LIMIT 20`；同分用 `published_at`、再以 `id` 保证稳定；固定前 20，不分页 |
 | 社区成员 | `ORDER BY last_active_at DESC LIMIT 50`（契约无上限，暂用常量，A-06），排除当前用户 |
 | 评论区 | 一次查询取出 `parent_id IS NULL` 的一级评论，再一次查询取回复（`parent_id = ANY(...)`），内存组装，避免 N+1 |
 | 动态 | 先算相关人集合（SQL `UNION`：连接 ∪ 我反馈过 ∪ 反馈过我，排除自己），再 `JOIN activity_events ORDER BY at DESC LIMIT 30` |
@@ -542,7 +542,7 @@ POST /works/{id}/publish  → draft → published，写 published_at；重复发
 | `TOKEN_TTL_DAYS` | `30` | 会话 token 有效期（天） |
 | `RUST_LOG` | `info,feel=debug` | 日志级别 |
 
-UV 的「天」当前固定 UTC（`UV_DAY_TZ` 未实现，见 G-12），与 T+1 派发时刻口径一致。
+UV 的「天」按 `UV_DAY_TZ` 归日（默认 UTC，例如 `+08:00`），与 T+1 派发时刻口径一致。
 
 - 迁移：`migrations/` 顺序执行，启动时校验 `_sqlx_migrations` 一致，缺迁移直接失败退出。
 - 种子：`/dev/reset` 与集成测试共用 `seed.rs`，包含单社区、若干用户、图文/视频作品、规则集。
@@ -591,6 +591,16 @@ UV 的「天」当前固定 UTC（`UV_DAY_TZ` 未实现，见 G-12），与 T+1 
   写接口缺失的 401/400/404 声明（G-02）、标识参数格式约束、`/dev/*` 免鉴权与上限、`Session.token`（G-14）。
   G-04 / G-05 / G-08 / G-12 留待 v2。
 
+### P0 / P1 落地记录（M7 之后）
+
+- **P0**（契约 v1.2，子模块 `541747e`）：作品发布链路（`POST /works`、`PATCH /works/{id}`、
+  `POST /works/{id}/publish`）、内存固定窗口限流（429 + `Retry-After`）、`/dev/*` 要求登录。
+- **P1**（契约 v1.3，子模块 `2e3a8d5`）：`/me/works` 支持 `status`（修复草稿无法再列出的缺口）、
+  社区列表 / 我的作品 / 评论 / 动态的 keyset 分页（`limit` + `cursor`，游标即上一页最后一条的 id，
+  无法解析的游标返回空页而不是报错）、`reconcile_stats` 计数核对任务（每日随派发执行，只告警不修复）、
+  `UV_DAY_TZ` 落地（固定偏移，默认 UTC）。
+- `WorkSummary`（列表不返回 `body`）仍是破坏性变更，留待 v2。
+
 ## 12. 契约缺口与待决问题
 
 实现过程中发现的、需要契约 owner 确认的问题。先按下方默认值实现，确认后回写 `feel-contracts`（§4 流程）。`v1.1` 已解决 G-01 / G-02 / G-14（子模块 `1188254`），`v1.2` 补了发布链路、限流声明与 `/dev/*` 鉴权（子模块 `541747e`），其余仍按「默认实现」运行。
@@ -604,11 +614,11 @@ UV 的「天」当前固定 UTC（`UV_DAY_TZ` 未实现，见 G-12），与 T+1 
 | G-05 | `Work.body` 为必填，列表接口返回全文 | 列表响应体积随正文增长，推荐 20 条时明显 | 按契约返回全文，建议 v1.1 引入 `WorkSummary` |
 | G-06 | `Work` 与 `Article` 命名混用（`ArticleStats.articleId`、mock 名 `fetchMyArticles`、`simulate-reads` 的 `articleId`） | 后端 DTO 需双命名映射 | 内部统一 `work`，仅在契约要求的字段名上保留 `articleId` / `article` |
 | G-07 | `MyProfile.preview` 与 `wall` 语义未定义 | 无法实现两个数组的区分 | `preview` = 影响力前 3，`wall` = 前 20（A-02） |
-| G-08 | 评论全量返回、无分页 | 热门作品评论全量序列化 | 先加索引，v1.1 增加偏移/游标分页 |
+| G-08 ✅v1.3 | 列表/评论无分页 | 热门作品评论全量序列化 | v1.3 给社区列表、我的作品、评论、动态加 `limit` + `cursor` keyset 分页；推荐仍固定前 20 |
 | G-09 | `/dev/*` 仅约定「仅开发包」，未约定后端关闭方式 | 生产误开演示接口的风险 | 编译特性 + 环境变量双重关闭 |
 | G-10 | 契约未定义登录 token 的有效期与刷新 | 前端会话失效处理不确定 | 30 天滑动过期，401 触发重新登录 |
 | G-11 | D-01 要求「停留 ≥ 10s 才计阅读」，但 `POST /works/{id}/views` 无时长字段 | 服务端无法验证停留时长，刷量拦不住 | 信任客户端；v1.1 可加 `dwellMs` 并做阈值校验 |
-| G-12 | 契约未定义「天」的时区（影响 UV 归日与 T+1 派发窗口） | 跨时区用户 UV 归属不一致，派发时刻漂移 | 统一 `UV_DAY_TZ`（默认 UTC），UV 与 job 共用 |
+| G-12 ✅v1.3 | 契约未定义「天」的时区（影响 UV 归日与 T+1 派发窗口） | 跨时区用户 UV 归属不一致，派发时刻漂移 | `UV_DAY_TZ` 实现为固定偏移（默认 UTC）；契约 v1.3 注明 |
 | G-13 | 评论 200 字未定义计数单位（Unicode 标量 / UTF-16 code unit / 字节） | 表情与生僻字导致前后端判定不一致 | 服务端按 Unicode 标量计，契约 v1.1 明确单位 |
 | G-15 ✅v1.2 | 契约没有作品创建/发布接口，v1.0/v1.1 内容只能靠种子导入 | 「用户发作品」链路缺失，动态与徽章都建立在已有作品上 | v1.2 已补 `POST /works`、`PATCH /works/{id}`、`POST /works/{id}/publish` |
 | G-16 ✅v1.2 | 契约未声明限流，写接口可被无限刷 | 无 429 语义，客户端无法退避 | 服务端按 token/IP 固定窗口限流；v1.2 全量补 `429 TooManyRequests` || G-14 ✅v1.1 | `Session` schema 没有 `token` 字段，但契约正文写「token 由 `POST /auth/login` 返回」 | 客户端拿不到 Bearer token | 登录响应返回 `token`；v1.1 已把可选 `token` 写入 `Session` |

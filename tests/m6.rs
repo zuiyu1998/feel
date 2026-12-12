@@ -158,12 +158,19 @@ async fn activity_only_contains_connected_people() {
         article_event["at"].as_str().unwrap()
     ));
 
-    let badge_event = events
+    let badge_names: Vec<&str> = events
         .iter()
-        .find(|event| event["kind"] == "badge")
-        .expect("应包含徽章事件");
-    assert_eq!(badge_event["badge"]["name"], "初见");
-    assert_eq!(badge_event["badge"]["articleTitle"], "凌晨四点的菜市场");
+        .filter(|event| event["kind"] == "badge")
+        .map(|event| event["badge"]["name"].as_str().unwrap())
+        .collect();
+    assert!(badge_names.contains(&"初见"), "徽章事件: {badge_names:?}");
+    assert!(
+        badge_names.contains(&"第一份收藏"),
+        "徽章事件: {badge_names:?}"
+    );
+    for event in events.iter().filter(|event| event["kind"] == "badge") {
+        assert_eq!(event["badge"]["articleTitle"], "凌晨四点的菜市场");
+    }
 }
 
 #[tokio::test]
