@@ -6,7 +6,7 @@ use axum::extract::{FromRequest, FromRequestParts, Path, Request, State};
 use axum::http::header::CONTENT_TYPE;
 use axum::http::request::Parts;
 use axum::http::{HeaderMap, HeaderValue, StatusCode};
-use axum::response::Response;
+use axum::response::{IntoResponse, Response};
 use axum::routing::{delete, get, post, put};
 use axum::{Json, Router};
 use serde::de::DeserializeOwned;
@@ -90,8 +90,34 @@ pub fn router(state: AppState) -> Router {
         .route("/healthz", get(healthz))
         .nest("/api/v1", api)
         .layer(axum::middleware::map_response(with_json_charset))
+        .layer(axum::middleware::from_fn(buffer_request_body))
         .layer(TraceLayer::new_for_http())
         .with_state(state)
+}
+
+/// 请求体上限（与 axum 默认 JSON 限制一致）。
+const BODY_LIMIT_BYTES: usize = 2 * 1024 * 1024;
+
+/// 先把请求体完整读入内存，再交给后续提取器。
+///
+/// 鉴权在 body 之前失败时，如果连接里还残留未读数据，服务端会直接关闭连接，
+/// 客户端表现为连接被重置（Windows 上 WinError 10053）。统一读完可以避免。
+async fn buffer_request_body(request: Request, next: axum::middleware::Next) -> Response {
+    let (parts, body) = request.into_parts();
+    match axum::body::to_bytes(body, BODY_LIMIT_BYTES).await {
+        Ok(bytes) => {
+            next.run(Request::from_parts(parts, axum::body::Body::from(bytes)))
+                .await
+        }
+        Err(_) => (
+            StatusCode::PAYLOAD_TOO_LARGE,
+            Json(serde_json::json!({
+                "code": "payload_too_large",
+                "message": "请求体过大",
+            })),
+        )
+            .into_response(),
+    }
 }
 
 /// 契约 §1 通用约定：`application/json; charset=utf-8`；axum 默认不带 charset。

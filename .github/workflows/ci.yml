@@ -84,7 +84,5 @@ jobs:
             curl -fsS http://127.0.0.1:8080/healthz && break
             sleep 1
           done
-      - name: 应用 v1.1 契约补丁
-        run: git -C docs/feel-contracts apply --check ../contracts/v1.1.patch && git -C docs/feel-contracts apply ../contracts/v1.1.patch
       - name: 契约测试
         run: bash scripts/contract-test.sh
