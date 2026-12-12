@@ -1,0 +1,90 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+env:
+  CARGO_TERM_COLOR: always
+  DATABASE_URL: postgres://feel:feel@localhost:5432/feel_test
+
+jobs:
+  test:
+    name: fmt · clippy · test
+    runs-on: ubuntu-latest
+    services:
+      postgres:
+        image: postgres:16-alpine
+        env:
+          POSTGRES_USER: feel
+          POSTGRES_PASSWORD: feel
+          POSTGRES_DB: feel_test
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U feel -d feel_test"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 12
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          submodules: recursive
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: rustfmt, clippy
+      - uses: Swatinem/rust-cache@v2
+      - name: Format
+        run: cargo fmt --check
+      - name: Clippy
+        run: cargo clippy --all-targets -- -D warnings
+      - name: Tests
+        env:
+          TEST_DATABASE_URL: ${{ env.DATABASE_URL }}
+        run: cargo test
+
+  contract:
+    name: 契约测试（schemathesis）
+    runs-on: ubuntu-latest
+    services:
+      postgres:
+        image: postgres:16-alpine
+        env:
+          POSTGRES_USER: feel
+          POSTGRES_PASSWORD: feel
+          POSTGRES_DB: feel
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U feel -d feel"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 12
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          submodules: recursive
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: 安装 schemathesis
+        run: pip install schemathesis
+      - name: 构建并启动服务
+        env:
+          DATABASE_URL: postgres://feel:feel@localhost:5432/feel
+        run: |
+          cargo build
+          ./target/debug/feel seed
+          ENABLE_DEV_API=true ENABLE_SCHEDULER=false BIND_ADDR=127.0.0.1:8080 \
+            ./target/debug/feel &
+          for i in $(seq 1 30); do
+            curl -fsS http://127.0.0.1:8080/healthz && break
+            sleep 1
+          done
+      - name: 应用 v1.1 契约补丁
+        run: git -C docs/feel-contracts apply --check ../contracts/v1.1.patch && git -C docs/feel-contracts apply ../contracts/v1.1.patch
+      - name: 契约测试
+        run: bash scripts/contract-test.sh

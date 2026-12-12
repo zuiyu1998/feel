@@ -1,10 +1,11 @@
 //! 第一印象与反馈的 HTTP handler（M4）。
 
 use axum::Json;
-use axum::extract::{Path, State};
+use axum::extract::State;
 
 use crate::api::ApiJson;
 use crate::api::AppState;
+use crate::api::PathId;
 use crate::api::dto::{PersonDetail, ReactionRequest, ReactionResult};
 use crate::auth::{AuthUser, MaybeUser};
 use crate::error::ApiError;
@@ -13,7 +14,7 @@ use crate::reactions::{self, ReactionKind};
 /// `GET /users/{id}`：第一印象，游客可读。
 pub async fn get_person(
     State(state): State<AppState>,
-    Path(id): Path<String>,
+    PathId(id): PathId,
     MaybeUser(user): MaybeUser,
 ) -> Result<Json<PersonDetail>, ApiError> {
     let viewer = user.as_ref().map(|user| user.id.as_str());
@@ -26,7 +27,7 @@ pub async fn get_person(
 /// `POST /users/{id}/reactions`：三档反馈，双向 feel/want 即连接。
 pub async fn post_reaction(
     State(state): State<AppState>,
-    Path(id): Path<String>,
+    PathId(id): PathId,
     AuthUser(user): AuthUser,
     ApiJson(request): ApiJson<ReactionRequest>,
 ) -> Result<Json<ReactionResult>, ApiError> {

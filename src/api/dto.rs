@@ -338,7 +338,8 @@ pub struct ActivityEvent {
 #[serde(rename_all = "camelCase")]
 pub struct SimulateReadsRequest {
     pub article_id: String,
-    pub count: i64,
+    /// JSON Schema 里 `integer` 允许 `1.0` 这种整值浮点，这里用 f64 接收再校验。
+    pub count: f64,
 }
 
 /// `/dev/simulate-reads` 响应。

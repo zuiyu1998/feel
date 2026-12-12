@@ -122,6 +122,13 @@ pub async fn create(
     if length > MAX_BODY_CHARS {
         return Err(ApiError::CommentTooLong);
     }
+    // 控制字符（含 NUL）无法写入 PostgreSQL text，且不是正常评论内容
+    if body
+        .chars()
+        .any(|c| c.is_control() && !matches!(c, '\n' | '\r' | '\t'))
+    {
+        return Err(ApiError::Invalid("评论包含非法字符"));
+    }
 
     let mut tx = pool.begin().await?;
 

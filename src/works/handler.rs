@@ -1,10 +1,10 @@
 //! 作品相关的 HTTP handler（M2：社区列表、推荐、详情、UV、收藏、点赞）。
 
 use axum::Json;
-use axum::extract::{Path, State};
+use axum::extract::State;
 
-use crate::api::AppState;
 use crate::api::dto::{CommunityMember, LikeState, SaveState, ViewCounted, Work, WorkView};
+use crate::api::{AppState, PathId};
 use crate::auth::{AuthUser, MaybeUser};
 use crate::error::ApiError;
 use crate::works;
@@ -45,7 +45,7 @@ pub async fn my_works(
 /// `GET /works/{id}`：详情；草稿对非作者按 404 处理（A-03）。
 pub async fn get_work(
     State(state): State<AppState>,
-    Path(id): Path<String>,
+    PathId(id): PathId,
     MaybeUser(user): MaybeUser,
 ) -> Result<Json<WorkView>, ApiError> {
     let viewer = user.as_ref().map(|user| user.id.as_str());
@@ -60,7 +60,7 @@ pub async fn get_work(
 /// 游客也可以上报（A-04）：计入总阅读，但 `counted = false`。
 pub async fn record_view(
     State(state): State<AppState>,
-    Path(id): Path<String>,
+    PathId(id): PathId,
     MaybeUser(user): MaybeUser,
 ) -> Result<Json<ViewCounted>, ApiError> {
     works::require_published(&state.pool, &id).await?;
@@ -72,7 +72,7 @@ pub async fn record_view(
 /// `PUT /works/{id}/save`：幂等切换，需登录。
 pub async fn toggle_save(
     State(state): State<AppState>,
-    Path(id): Path<String>,
+    PathId(id): PathId,
     AuthUser(user): AuthUser,
 ) -> Result<Json<SaveState>, ApiError> {
     works::require_published(&state.pool, &id).await?;
@@ -83,7 +83,7 @@ pub async fn toggle_save(
 /// `PUT /works/{id}/like`：幂等切换，游客返回 401 `like_requires_login`。
 pub async fn toggle_like(
     State(state): State<AppState>,
-    Path(id): Path<String>,
+    PathId(id): PathId,
     MaybeUser(user): MaybeUser,
 ) -> Result<Json<LikeState>, ApiError> {
     let Some(user) = user else {

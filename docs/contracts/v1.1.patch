@@ -1,0 +1,303 @@
+diff --git a/CHANGELOG.md b/CHANGELOG.md
+index 340a3c4..b564e6a 100644
+--- a/CHANGELOG.md
++++ b/CHANGELOG.md
+@@ -24,6 +24,17 @@
+ 
+ **兼容说明**：以 mock 为参考实现；后端实现需通过「同一请求对比 mock 响应」的契约测试。破坏性变更从 v2 开始记录。
+ 
++### v1.1.0 · 2026-12-12
++
++**契约修订**（实现驱动，只补声明，不改现有语义）：
++
++- 公开读接口补 `security: []`（G-01）：`/community/*`、`/works/{id}`、`/works/{id}/views`、`/works/{id}/comments`（GET）、`/users/{id}`、`/badges/{grantId}`；
++- 写接口补声明：`PATCH /me`、`GET /me*`、`POST /auth/logout`、`DELETE /comments/{id}` 的 401，收藏 / 点赞 / 阅读 / 评论 / 反馈的 404（G-02）；
++- `/dev/*` 补 `security: []` 与 400/404，`simulate-reads` 的 `count` 增加 `maximum: 100000`；
++- `Session` 增加可选 `token` 字段（G-14）。
++
++**未纳入 v1.1**（留待 v2，见设计文档 §12）：`Work.body` 在列表里返回全文（G-05，建议拆 WorkSummary）、`CommunityArticle` 未被任何端点引用（G-04）、分页（G-08）、UV 与 T+1 的时区（G-12）。
++
+ ### 待办
+ 
+ - [ ] 后端骨架生成后，补充每个端点的真实错误示例；
+diff --git a/openapi.yaml b/openapi.yaml
+index a06ead2..261de5c 100644
+--- a/openapi.yaml
++++ b/openapi.yaml
+@@ -44,11 +44,13 @@ paths:
+     post:
+       summary: 退出登录
+       responses:
++        '401': { $ref: '#/components/responses/Unauthorized' }
+         '204': { description: 已退出 }
+   /me:
+     get:
+       summary: 我的主页（徽章 + 数据汇总）
+       responses:
++        '401': { $ref: '#/components/responses/Unauthorized' }
+         '200':
+           description: MyProfile
+           content:
+@@ -67,6 +69,8 @@ paths:
+                 nickname: { type: string, minLength: 2, maxLength: 20 }
+                 avatarColor: { type: string }
+       responses:
++        '400': { $ref: '#/components/responses/BadRequest' }
++        '401': { $ref: '#/components/responses/Unauthorized' }
+         '200':
+           description: User
+           content:
+@@ -78,6 +82,7 @@ paths:
+     get:
+       summary: 我的作品
+       responses:
++        '401': { $ref: '#/components/responses/Unauthorized' }
+         '200':
+           description: Work 列表（按发布时间倒序）
+           content:
+@@ -89,6 +94,7 @@ paths:
+     get:
+       summary: 我的徽章
+       responses:
++        '401': { $ref: '#/components/responses/Unauthorized' }
+         '200':
+           description: Badge 列表（影响力降序，最多 20）
+           content:
+@@ -98,6 +104,7 @@ paths:
+                 items: { $ref: '#/components/schemas/Badge' }
+   /community/members:
+     get:
++      security: []
+       summary: 社区成员（按活跃度降序，不含自己）
+       responses:
+         '200':
+@@ -109,6 +116,7 @@ paths:
+                 items: { $ref: '#/components/schemas/CommunityMember' }
+   /community/works:
+     get:
++      security: []
+       summary: 社区代表作（已发布，按发布时间倒序）
+       responses:
+         '200':
+@@ -120,6 +128,7 @@ paths:
+                 items: { $ref: '#/components/schemas/Work' }
+   /community/works/recommended:
+     get:
++      security: []
+       summary: 推荐文章（热度 = 去重阅读 + 收藏 × 5，最多 20）
+       responses:
+         '200':
+@@ -131,10 +140,12 @@ paths:
+                 items: { $ref: '#/components/schemas/Work' }
+   /works/{id}:
+     get:
++      security: []
+       summary: 作品详情（图文正文 / 视频占位 + 统计 + 当前用户收藏/点赞态）
+       parameters:
+         - $ref: '#/components/parameters/WorkId'
+       responses:
++        '400': { $ref: '#/components/responses/BadRequest' }
+         '200':
+           description: WorkView
+           content:
+@@ -143,10 +154,13 @@ paths:
+         '404': { $ref: '#/components/responses/NotFound' }
+   /works/{id}/views:
+     post:
++      security: []
+       summary: 记录一次阅读（同账号同天只计一次 UV）
+       parameters:
+         - $ref: '#/components/parameters/WorkId'
+       responses:
++        '400': { $ref: '#/components/responses/BadRequest' }
++        '404': { $ref: '#/components/responses/NotFound' }
+         '200':
+           description: 是否计入
+           content:
+@@ -161,6 +175,9 @@ paths:
+       parameters:
+         - $ref: '#/components/parameters/WorkId'
+       responses:
++        '400': { $ref: '#/components/responses/BadRequest' }
++        '401': { $ref: '#/components/responses/Unauthorized' }
++        '404': { $ref: '#/components/responses/NotFound' }
+         '200':
+           description: 最新收藏态
+           content:
+@@ -175,6 +192,8 @@ paths:
+       parameters:
+         - $ref: '#/components/parameters/WorkId'
+       responses:
++        '400': { $ref: '#/components/responses/BadRequest' }
++        '404': { $ref: '#/components/responses/NotFound' }
+         '200':
+           description: 最新点赞态
+           content:
+@@ -186,10 +205,13 @@ paths:
+         '401': { $ref: '#/components/responses/Unauthorized' }
+   /works/{id}/comments:
+     get:
++      security: []
+       summary: 评论（两级楼中楼：一级倒序、回复正序）
+       parameters:
+         - $ref: '#/components/parameters/WorkId'
+       responses:
++        '400': { $ref: '#/components/responses/BadRequest' }
++        '404': { $ref: '#/components/responses/NotFound' }
+         '200':
+           description: CommentThread 列表
+           content:
+@@ -215,6 +237,8 @@ paths:
+                   nullable: true
+                   description: 被回复的评论；回复的回复仍挂到一级评论下
+       responses:
++        '400': { $ref: '#/components/responses/BadRequest' }
++        '404': { $ref: '#/components/responses/NotFound' }
+         '201':
+           description: 新评论
+           content:
+@@ -229,20 +253,24 @@ paths:
+         - name: id
+           in: path
+           required: true
+-          schema: { type: string }
++          schema: { type: string, minLength: 1, maxLength: 200, pattern: '^[A-Za-z0-9_-]+$' }
+       responses:
++        '400': { $ref: '#/components/responses/BadRequest' }
++        '401': { $ref: '#/components/responses/Unauthorized' }
+         '204': { description: 已删除 }
+         '403': { $ref: '#/components/responses/Forbidden' }
+         '404': { $ref: '#/components/responses/NotFound' }
+   /users/{id}:
+     get:
++      security: []
+       summary: 第一印象（前 20 徽章 + 三档反馈状态）
+       parameters:
+         - name: id
+           in: path
+           required: true
+-          schema: { type: string }
++          schema: { type: string, minLength: 1, maxLength: 200, pattern: '^[A-Za-z0-9_-]+$' }
+       responses:
++        '400': { $ref: '#/components/responses/BadRequest' }
+         '200':
+           description: PersonDetail
+           content:
+@@ -256,7 +284,7 @@ paths:
+         - name: id
+           in: path
+           required: true
+-          schema: { type: string }
++          schema: { type: string, minLength: 1, maxLength: 200, pattern: '^[A-Za-z0-9_-]+$' }
+       requestBody:
+         required: true
+         content:
+@@ -267,6 +295,8 @@ paths:
+               properties:
+                 kind: { type: string, enum: [feel, want, pass] }
+       responses:
++        '400': { $ref: '#/components/responses/BadRequest' }
++        '404': { $ref: '#/components/responses/NotFound' }
+         '200':
+           description: 是否已连接
+           content:
+@@ -278,13 +308,15 @@ paths:
+         '401': { $ref: '#/components/responses/Unauthorized' }
+   /badges/{grantId}:
+     get:
++      security: []
+       summary: 徽章详情（规则 + 快照 + 证据作品）
+       parameters:
+         - name: grantId
+           in: path
+           required: true
+-          schema: { type: string }
++          schema: { type: string, minLength: 1, maxLength: 200, pattern: '^[A-Za-z0-9_-]+$' }
+       responses:
++        '400': { $ref: '#/components/responses/BadRequest' }
+         '200':
+           description: BadgeDetail
+           content:
+@@ -295,6 +327,7 @@ paths:
+     get:
+       summary: 动态（已连接/互动过的人的作品发布与徽章派发，最近 30 条）
+       responses:
++        '401': { $ref: '#/components/responses/Unauthorized' }
+         '200':
+           description: ActivityEvent 列表
+           content:
+@@ -304,6 +337,7 @@ paths:
+                 items: { $ref: '#/components/schemas/ActivityEvent' }
+   /dev/simulate-reads:
+     post:
++      security: []
+       summary: 演示用：模拟阅读
+       requestBody:
+         required: true
+@@ -313,9 +347,11 @@ paths:
+               type: object
+               required: [articleId, count]
+               properties:
+-                articleId: { type: string }
+-                count: { type: integer, minimum: 1 }
++                articleId: { type: string, minLength: 1, maxLength: 200, pattern: '^[A-Za-z0-9_-]+$' }
++                count: { type: integer, minimum: 1, maximum: 100000 }
+       responses:
++        '400': { $ref: '#/components/responses/BadRequest' }
++        '404': { $ref: '#/components/responses/NotFound' }
+         '200':
+           description: 最新去重阅读
+           content:
+@@ -326,6 +362,7 @@ paths:
+                   uniqueViews: { type: integer }
+   /dev/advance-day:
+     post:
++      security: []
+       summary: 演示用：T+1 扫描并派发徽章
+       responses:
+         '200':
+@@ -338,11 +375,13 @@ paths:
+                   granted: { type: integer }
+   /dev/reset:
+     post:
++      security: []
+       summary: 演示用：重置种子数据
+       responses:
+         '204': { description: 已重置 }
+   /dev/switch-user:
+     post:
++      security: []
+       summary: 演示用：切换当前登录用户
+       requestBody:
+         required: true
+@@ -352,8 +391,10 @@ paths:
+               type: object
+               required: [userId]
+               properties:
+-                userId: { type: string }
++                userId: { type: string, minLength: 1, maxLength: 200, pattern: '^[A-Za-z0-9_-]+$' }
+       responses:
++        '400': { $ref: '#/components/responses/BadRequest' }
++        '404': { $ref: '#/components/responses/NotFound' }
+         '200':
+           description: Session
+           content:
+@@ -369,7 +410,7 @@ components:
+       name: id
+       in: path
+       required: true
+-      schema: { type: string }
++      schema: { type: string, minLength: 1, maxLength: 200, pattern: '^[A-Za-z0-9_-]+$' }
+   responses:
+     BadRequest:
+       description: 参数或业务校验失败
+@@ -420,6 +461,9 @@ components:
+       type: object
+       required: [signedIn, user]
+       properties:
++        token:
++          type: string
++          description: 登录响应返回的 Bearer token（v1.1 补充，G-14）
+         signedIn: { type: boolean }
+         user:
+           oneOf: [{ $ref: '#/components/schemas/User' }, { type: 'null' }]

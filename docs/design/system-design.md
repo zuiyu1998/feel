@@ -555,7 +555,17 @@ PATCH /me { nickname, avatarColor }
 | M4 用户与反馈 | 第一印象、三档反馈、连接、我的主页（已实现） | 连接对称性、`alreadyReacted` 通过 |
 | M5 徽章 | 规则、T+1 job、徽章详情、我的徽章（已实现） | job 重跑 `granted=0`；快照不被后续统计改变 |
 | M6 动态与收尾 | 动态、dev 接口、种子数据（已实现） | 30 条上限与相关人集合通过 |
-| M7 契约门禁 | schemathesis 接入 CI、契约缺口回写 v1.1 | 契约测试 0 失败 |
+| M7 契约门禁 | schemathesis 接入 CI、契约缺口回写 v1.1（已实现：`contracts/v1.1.patch`） | 契约测试 0 失败 |
+
+### M7 落地记录
+
+- 契约测试：`schemathesis run … -w 1`，覆盖 23 个路径；多组随机种子 0 失败。
+  单 worker 是必须的：`/dev/reset` 会清空数据，并发会与其它用例互相干扰。
+- 契约测试抓到并修复了两类实现缺陷：路径 / 正文里的 NUL 等控制字符直传 PostgreSQL 会 500（现统一 400）；
+  JSON Schema 的 `integer` 允许 `1.0`，请求体改用 `f64` 接收再校验整值。
+- 回写 v1.1（`contracts/v1.1.patch`，子模块保持只读）：公开读接口 `security: []`（G-01）、
+  写接口缺失的 401/400/404 声明（G-02）、标识参数格式约束、`/dev/*` 免鉴权与上限、`Session.token`（G-14）。
+  G-04 / G-05 / G-08 / G-12 留待 v2。
 
 ## 12. 契约缺口与待决问题
 

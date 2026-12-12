@@ -124,7 +124,33 @@ cargo test
 
 未设置 `TEST_DATABASE_URL` 时集成测试打印提示并跳过。
 
-当前：25 个单元测试 + 55 个集成测试（`tests/m1.rs`~`m6.rs`），`cargo clippy --all-targets` 无告警。
+当前：25 个单元测试 + 56 个集成测试（`tests/m1.rs`~`m6.rs`），`cargo clippy --all-targets` 无告警。
+
+## 契约测试（schemathesis）
+
+契约子模块只读，v1.1 修正以补丁形式叠加（见 [contracts/README.md](contracts/README.md)）：
+
+```sh
+# 1. 应用 v1.1 补丁（只补声明，不改语义）
+git -C docs/feel-contracts apply ../contracts/v1.1.patch
+
+# 2. 启动服务（需 seed + 开启 dev 接口）
+cargo run -- seed
+ENABLE_DEV_API=true ENABLE_SCHEDULER=false BIND_ADDR=127.0.0.1:8080 cargo run
+
+# 3. 跑契约测试（单 worker：/dev/reset 会清空数据）
+bash scripts/contract-test.sh
+# Windows: .\scripts\contract-test.ps1
+
+# 4. 撤销补丁
+git -C docs/feel-contracts checkout -- .
+```
+
+覆盖全部 23 个路径：用生成的测试数据请求真实服务，校验状态码、响应 schema 与文档一致性。
+实测多组随机种子均 0 失败；`-w 1` 是必须的（并发会与 `/dev/reset` 互相干扰）。
+
+CI（[.github/workflows/ci.yml](.github/workflows/ci.yml)）有两个 job：`fmt · clippy · test` 与 `契约测试（schemathesis）`，
+后者在 Postgres service 上构建、seed、启动服务、应用补丁后跑契约测试。
 
 ## 目录
 
@@ -161,6 +187,8 @@ tests/m5.rs        # 徽章详情 / 我的徽章 / T+1 派发幂等与快照
 tests/m6.rs        # 动态流（相关人 / 排序 / 上限）与 dev 接口
 Dockerfile         # 多阶段构建（依赖层缓存、非 root、健康检查）
 compose.yaml       # app + postgres 一键部署
+scripts/           # 契约测试入口（sh / ps1）
+contracts/         # 契约 v1.1 叠加补丁与说明
 ```
 
 ## 本地一次性数据库（可选）

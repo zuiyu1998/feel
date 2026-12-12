@@ -8,6 +8,7 @@ use axum::http::StatusCode;
 use common::{send, setup};
 use serde_json::{Value, json};
 use serial_test::serial;
+use tower::ServiceExt;
 
 async fn feed(app: &axum::Router, token: &str) -> Value {
     let (status, body) = send(app, "GET", "/api/v1/activity", Some(token), None).await;
@@ -34,6 +35,67 @@ async fn connect(app: &axum::Router, a_token: &str, a_id: &str, b_token: &str, b
     )
     .await;
     assert_eq!(body["connected"], true);
+}
+
+#[tokio::test]
+#[serial]
+async fn invalid_identifiers_are_rejected() {
+    let Some((_pool, app)) = setup(true).await else {
+        common::skip_notice();
+        return;
+    };
+
+    // 路径里的控制字符（%00 = NUL）：PostgreSQL text 不接受，必须 400 而不是 500
+    let response = app
+        .clone()
+        .oneshot(
+            axum::http::Request::builder()
+                .method("GET")
+                .uri("/api/v1/works/%00")
+                .body(axum::body::Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(response.status(), StatusCode::BAD_REQUEST);
+
+    let (_, token) = common::login(&app, "13800000001").await;
+
+    // 评论正文里的控制字符
+    let (status, body) = send(
+        &app,
+        "POST",
+        "/api/v1/works/a1/comments",
+        Some(&token),
+        Some(json!({ "body": "带 \u{0} 的评论" })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+    assert_eq!(body["code"], "invalid_request");
+
+    // 昵称里的控制字符
+    let (status, body) = send(
+        &app,
+        "PATCH",
+        "/api/v1/me",
+        Some(&token),
+        Some(json!({ "nickname": "林\u{0}间", "avatarColor": "#F97316" })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+    assert_eq!(body["code"], "invalid_request");
+
+    // dev 接口的 body 标识
+    let (status, body) = send(
+        &app,
+        "POST",
+        "/api/v1/dev/simulate-reads",
+        None,
+        Some(json!({ "articleId": "", "count": 1 })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+    assert_eq!(body["code"], "invalid_request");
 }
 
 #[tokio::test]

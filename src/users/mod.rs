@@ -199,6 +199,9 @@ pub async fn update_profile(
     if !(NICKNAME_MIN_CHARS..=NICKNAME_MAX_CHARS).contains(&length) {
         return Err(ApiError::Invalid("昵称需 2–20 个字符"));
     }
+    if nickname.chars().any(char::is_control) {
+        return Err(ApiError::Invalid("昵称包含非法字符"));
+    }
     if !AVATAR_COLORS.contains(&avatar_color) {
         return Err(ApiError::Invalid("头像颜色不在可选范围内"));
     }

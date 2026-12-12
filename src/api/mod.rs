@@ -2,8 +2,9 @@
 
 use std::sync::Arc;
 
-use axum::extract::{FromRequest, Request, State};
+use axum::extract::{FromRequest, FromRequestParts, Path, Request, State};
 use axum::http::header::CONTENT_TYPE;
+use axum::http::request::Parts;
 use axum::http::{HeaderMap, HeaderValue, StatusCode};
 use axum::response::Response;
 use axum::routing::{delete, get, post, put};
@@ -137,7 +138,36 @@ async fn get_session(MaybeUser(user): MaybeUser) -> Json<Session> {
     })
 }
 
+/// 路径/请求体里的标识：非空、不超过 200 字符、不含控制字符。
+///
+/// PostgreSQL 的 text 不接受 NUL（0x00），未校验会变成 500。
+pub fn is_valid_id(value: &str) -> bool {
+    !value.is_empty() && value.len() <= 200 && !value.chars().any(char::is_control)
+}
+
+/// 校验过的路径参数，替代 `Path<String>`。
+pub struct PathId(pub String);
+
+impl<S> FromRequestParts<S> for PathId
+where
+    S: Send + Sync,
+{
+    type Rejection = ApiError;
+
+    async fn from_request_parts(parts: &mut Parts, state: &S) -> Result<Self, Self::Rejection> {
+        let Path(value) = Path::<String>::from_request_parts(parts, state)
+            .await
+            .map_err(|_| ApiError::InvalidRequest)?;
+        if !is_valid_id(&value) {
+            return Err(ApiError::Invalid("标识不合法"));
+        }
+        Ok(PathId(value))
+    }
+}
+
 /// 请求体解析失败也要返回契约错误体 `{ code, message }`（axum 默认是纯文本）。
+///
+/// 先完整读取 body 再解析：避免解析失败时连接里残留未读数据被直接关闭。
 pub struct ApiJson<T>(pub T);
 
 impl<S, T> FromRequest<S> for ApiJson<T>
@@ -148,7 +178,10 @@ where
     type Rejection = ApiError;
 
     async fn from_request(request: Request, state: &S) -> Result<Self, Self::Rejection> {
-        let Json(value) = Json::<T>::from_request(request, state).await?;
+        let bytes = axum::body::Bytes::from_request(request, state)
+            .await
+            .map_err(|_| ApiError::InvalidRequest)?;
+        let value = serde_json::from_slice(&bytes).map_err(|_| ApiError::InvalidRequest)?;
         Ok(ApiJson(value))
     }
 }
