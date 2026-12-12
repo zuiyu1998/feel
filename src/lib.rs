@@ -9,6 +9,7 @@ pub mod comments;
 pub mod config;
 pub mod db;
 pub mod error;
+pub mod jobs;
 pub mod reactions;
 pub mod seed;
 pub mod users;

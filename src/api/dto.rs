@@ -244,3 +244,43 @@ pub struct ReactionRequest {
 pub struct ReactionResult {
     pub connected: bool,
 }
+
+/// `#/components/schemas/BadgeRule`
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct BadgeRule {
+    pub id: String,
+    pub name: String,
+    pub description: String,
+    pub dimension: crate::badges::BadgeDimension,
+    pub threshold: i32,
+    pub influence: i32,
+}
+
+/// `BadgeDetail.snapshot`：派发时的统计快照，不可篡改。
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct BadgeSnapshot {
+    pub views: i64,
+    pub unique_views: i64,
+    pub saved_by: i32,
+}
+
+/// 证据作品（`BadgeDetail.article`，可为 null）。
+#[derive(Debug, Serialize)]
+pub struct BadgeArticleRef {
+    pub id: String,
+    pub title: String,
+}
+
+/// `#/components/schemas/BadgeDetail`
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct BadgeDetail {
+    pub badge: Badge,
+    pub rule: BadgeRule,
+    pub article: Option<BadgeArticleRef>,
+    pub snapshot: BadgeSnapshot,
+    #[serde(with = "ts")]
+    pub awarded_at: OffsetDateTime,
+}

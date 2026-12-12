@@ -13,6 +13,7 @@ use sqlx::PgPool;
 use tower_http::trace::TraceLayer;
 
 use crate::auth::{self, AuthUser, MaybeUser};
+use crate::badges::handler as badges_handler;
 use crate::comments::handler as comments_handler;
 use crate::config::Config;
 use crate::error::ApiError;
@@ -50,6 +51,8 @@ pub fn router(state: AppState) -> Router {
             "/me",
             get(users_handler::get_me).patch(users_handler::update_me),
         )
+        .route("/me/badges", get(users_handler::my_badges))
+        .route("/badges/{grant_id}", get(badges_handler::get_badge_detail))
         .route("/users/{id}", get(reactions_handler::get_person))
         .route(
             "/users/{id}/reactions",

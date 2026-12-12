@@ -12,6 +12,10 @@ pub struct Config {
     pub sms_mock_code: String,
     /// 会话 token 有效期（天）。
     pub token_ttl_days: i64,
+    /// 是否启用进程内定时任务（T+1 徽章派发）。
+    pub enable_scheduler: bool,
+    /// T+1 派发时刻（UTC，时, 分）。
+    pub badge_dispatch_at: (u8, u8),
 }
 
 #[derive(Debug, thiserror::Error)]
@@ -62,14 +66,46 @@ impl Config {
             None => 30,
         };
 
+        let enable_scheduler = match get("ENABLE_SCHEDULER") {
+            Some(value) => match value.to_ascii_lowercase().as_str() {
+                "1" | "true" | "yes" => true,
+                "0" | "false" | "no" | "" => false,
+                _ => {
+                    return Err(ConfigError::Invalid {
+                        name: "ENABLE_SCHEDULER",
+                        value,
+                    });
+                }
+            },
+            None => true,
+        };
+
+        let badge_dispatch_at = match get("BADGE_DISPATCH_AT") {
+            Some(value) => parse_hh_mm(&value).ok_or(ConfigError::Invalid {
+                name: "BADGE_DISPATCH_AT",
+                value,
+            })?,
+            None => (3, 0),
+        };
+
         Ok(Self {
             database_url,
             bind_addr,
             enable_dev_api,
             sms_mock_code,
             token_ttl_days,
+            enable_scheduler,
+            badge_dispatch_at,
         })
     }
+}
+
+/// 解析 `HH:MM`（UTC），范围非法返回 `None`。
+fn parse_hh_mm(value: &str) -> Option<(u8, u8)> {
+    let (hour, minute) = value.trim().split_once(':')?;
+    let hour: u8 = hour.parse().ok()?;
+    let minute: u8 = minute.parse().ok()?;
+    (hour < 24 && minute < 60).then_some((hour, minute))
 }
 
 #[cfg(test)]
@@ -100,6 +136,17 @@ mod tests {
         assert!(!config.enable_dev_api);
         assert_eq!(config.sms_mock_code, "123456");
         assert_eq!(config.token_ttl_days, 30);
+        assert!(config.enable_scheduler);
+        assert_eq!(config.badge_dispatch_at, (3, 0));
+    }
+
+    #[test]
+    fn parses_dispatch_time() {
+        let config = cfg(&[("DATABASE_URL", "x"), ("BADGE_DISPATCH_AT", "23:45")]).unwrap();
+        assert_eq!(config.badge_dispatch_at, (23, 45));
+
+        let config = cfg(&[("DATABASE_URL", "x"), ("ENABLE_SCHEDULER", "false")]).unwrap();
+        assert!(!config.enable_scheduler);
     }
 
     #[test]
@@ -122,6 +169,25 @@ mod tests {
             cfg(&[("DATABASE_URL", "x"), ("TOKEN_TTL_DAYS", "30d")]),
             Err(ConfigError::Invalid {
                 name: "TOKEN_TTL_DAYS",
+                ..
+            })
+        ));
+        for bad in ["03:99", "24:00", "abc", "03"] {
+            assert!(
+                matches!(
+                    cfg(&[("DATABASE_URL", "x"), ("BADGE_DISPATCH_AT", bad)]),
+                    Err(ConfigError::Invalid {
+                        name: "BADGE_DISPATCH_AT",
+                        ..
+                    })
+                ),
+                "{bad} 应被拒绝"
+            );
+        }
+        assert!(matches!(
+            cfg(&[("DATABASE_URL", "x"), ("ENABLE_SCHEDULER", "maybe")]),
+            Err(ConfigError::Invalid {
+                name: "ENABLE_SCHEDULER",
                 ..
             })
         ));

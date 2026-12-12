@@ -43,6 +43,8 @@ pub async fn setup(with_seed: bool) -> Option<(PgPool, Router)> {
         enable_dev_api: false,
         sms_mock_code: "123456".to_owned(),
         token_ttl_days: 30,
+        enable_scheduler: false,
+        badge_dispatch_at: (3, 0),
     };
     let app = router(AppState::new(config, pool.clone()));
     Some((pool, app))

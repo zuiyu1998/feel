@@ -4,7 +4,7 @@ Feel 社区服务端（Rust）。接口以 [docs/feel-contracts](docs/feel-contr
 
 ## 当前进度
 
-M1 骨架 + M2 作品与统计 + M3 评论 + M4 用户与反馈已完成。里程碑见设计文档 §11。
+M1 骨架 + M2 作品与统计 + M3 评论 + M4 用户与反馈 + M5 徽章已完成。里程碑见设计文档 §11。
 
 | 端点 | 说明 |
 | --- | --- |
@@ -27,6 +27,8 @@ M1 骨架 + M2 作品与统计 + M3 评论 + M4 用户与反馈已完成。里�
 | `PATCH /api/v1/me` | 编辑资料：昵称 2–20、唯一、30 天限改一次；头像 8 色 |
 | `GET /api/v1/users/{id}` | 第一印象：前 20 徽章 + 连接/反馈状态，游客可读 |
 | `POST /api/v1/users/{id}/reactions` | 三档反馈（feel / want / pass），双向 feel/want 即连接 |
+| `GET /api/v1/me/badges` | 我的徽章，影响力降序最多 20 |
+| `GET /api/v1/badges/{grantId}` | 徽章详情：规则 + 证据作品 + 派发快照 |
 
 ## 环境要求
 
@@ -41,6 +43,8 @@ M1 骨架 + M2 作品与统计 + M3 评论 + M4 用户与反馈已完成。里�
 | `BIND_ADDR` | | `0.0.0.0:8080` | 监听地址 |
 | `SMS_MOCK_CODE` | | `123456` | v1 固定验证码 |
 | `TOKEN_TTL_DAYS` | | `30` | 会话 token 有效期 |
+| `ENABLE_SCHEDULER` | | `true` | 是否启用进程内 T+1 派发任务 |
+| `BADGE_DISPATCH_AT` | | `03:00` | T+1 派发时刻（UTC，`HH:MM`） |
 | `ENABLE_DEV_API` | | `false` | `/dev/*` 演示接口开关（M6 接入） |
 | `RUST_LOG` | | `info,feel=debug` | 日志级别 |
 
@@ -113,7 +117,7 @@ cargo test
 
 未设置 `TEST_DATABASE_URL` 时集成测试打印提示并跳过。
 
-当前：20 个单元测试 + 39 个集成测试（`tests/m1.rs`~`m4.rs`），`cargo clippy --all-targets` 无告警。
+当前：24 个单元测试 + 46 个集成测试（`tests/m1.rs`~`m5.rs`），`cargo clippy --all-targets` 无告警。
 
 ## 目录
 
@@ -131,7 +135,10 @@ src/
 ├── comments/      # 两级评论、删除级联、计数回填
 │   └── handler.rs # 评论相关 HTTP handler
 ├── reactions/     # 三档反馈、连接判定、第一印象
-├── badges/        # 徽章读取（T+1 派发在 M5）
+├── badges/        # 徽章读取、详情（T+1 派发在 jobs）
+├── jobs/          # T+1 派发任务与进程内调度
+│   ├── badge_dispatch.rs
+│   └── scheduler.rs
 ├── users/         # 用户读取、登录建号、资料编辑、统计
 │   └── handler.rs # /me 相关 HTTP handler
 └── api/           # 路由、DTO、时间序列化、错误体中间件
@@ -141,6 +148,7 @@ tests/m1.rs        # 会话 / 登录 / 登出
 tests/m2.rs        # 社区列表 / 推荐 / 详情 / UV / 收藏 / 点赞
 tests/m3.rs        # 评论：排序 / 归一化 / 校验 / 级联删除 / 计数
 tests/m4.rs        # 我的主页 / 资料编辑 / 第一印象 / 反馈与连接
+tests/m5.rs        # 徽章详情 / 我的徽章 / T+1 派发幂等与快照
 Dockerfile         # 多阶段构建（依赖层缓存、非 root、健康检查）
 compose.yaml       # app + postgres 一键部署
 ```

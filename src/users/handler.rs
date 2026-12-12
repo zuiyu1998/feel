@@ -32,6 +32,15 @@ pub async fn get_me(
     }))
 }
 
+/// `GET /me/badges`：我的徽章，影响力降序、最多 20。
+pub async fn my_badges(
+    State(state): State<AppState>,
+    AuthUser(user): AuthUser,
+) -> Result<Json<Vec<Badge>>, ApiError> {
+    let rows = badges::for_user(&state.pool, &user.id, badges::MAX_BADGES).await?;
+    Ok(Json(rows.into_iter().map(Badge::from).collect()))
+}
+
 /// `PATCH /me`：昵称 2–20、全局唯一、30 天限改一次；头像颜色白名单。
 pub async fn update_me(
     State(state): State<AppState>,

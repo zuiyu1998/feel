@@ -37,6 +37,12 @@ async fn serve() -> Result<(), Box<dyn Error>> {
     let pool = db::connect(&config.database_url).await?;
     db::migrate(&pool).await?;
 
+    if config.enable_scheduler {
+        let (hour, minute) = config.badge_dispatch_at;
+        feel::jobs::scheduler::spawn(pool.clone(), hour, minute);
+        tracing::info!(hour, minute, "T+1 徽章派发调度已启动（UTC）");
+    }
+
     let listener = TcpListener::bind(config.bind_addr).await?;
     tracing::info!(addr = %config.bind_addr, "feel-api listening");
 
