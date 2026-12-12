@@ -55,6 +55,30 @@ curl -X POST http://127.0.0.1:8080/api/v1/auth/login \
 curl http://127.0.0.1:8080/api/v1/session -H 'Authorization: Bearer <token>'
 ```
 
+## Docker 一键部署
+
+前置：Docker Engine 或 Docker Desktop（含 compose v2）。
+
+```sh
+cp .env.example .env        # 按需改数据库密码与端口
+docker compose up -d --build
+curl http://127.0.0.1:8080/healthz
+```
+
+- `app`：多阶段构建（`rust:1-bookworm` 编译 → `debian:bookworm-slim` 运行），依赖层单独缓存，镜像内以 UID 10001 非 root 运行，自带 `HEALTHCHECK`
+- `db`：`postgres:16-alpine`，数据在命名卷 `pgdata`，只在 compose 网络内可达
+- 迁移在应用启动时自动执行，不需要单独的迁移步骤；`depends_on` + 健康检查保证 DB 就绪后才启动
+- 常用命令：`docker compose logs -f app`、`docker compose ps`、`docker compose down`（保留数据）/ `docker compose down -v`（连数据一起删）
+
+生产前至少修改 `.env` 里的 `POSTGRES_PASSWORD`，并确认 `ENABLE_DEV_API=false`。
+
+若 Docker Hub 不可达（本机直连被墙时），把基础镜像换成可访问的镜像站，或在 Docker Desktop 的 Settings → Resources → Proxies 里配置代理后重新 `up`：
+
+```sh
+RUST_IMAGE=<镜像站>/rust:1-bookworm RUNTIME_IMAGE=<镜像站>/debian:bookworm-slim \
+  docker compose up -d --build
+```
+
 ## 测试
 
 单元测试不需要数据库；集成测试需要一个可清空的 PostgreSQL 库（会 `TRUNCATE users CASCADE`）：
@@ -81,6 +105,8 @@ src/
 └── api/           # 路由、DTO、时间序列化、错误体中间件
 migrations/        # 0001_init.sql：完整数据模型
 tests/m1.rs        # 会话 / 登录 / 登出集成测试
+Dockerfile         # 多阶段构建（依赖层缓存、非 root、健康检查）
+compose.yaml       # app + postgres 一键部署
 ```
 
 ## 本地一次性数据库（可选）

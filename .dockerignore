@@ -1,0 +1,13 @@
+# 构建镜像时不需要的文件；保留 Cargo.toml / Cargo.lock / src / migrations
+target
+.dev
+.git
+.gitignore
+.dockerignore
+Dockerfile
+compose.yaml
+*.md
+docs
+tests
+.env
+.env.*

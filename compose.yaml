@@ -1,0 +1,49 @@
+name: feel
+
+services:
+  db:
+    image: postgres:16-alpine
+    restart: unless-stopped
+    environment:
+      POSTGRES_USER: ${POSTGRES_USER:-feel}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-feel-local-password}
+      POSTGRES_DB: ${POSTGRES_DB:-feel}
+    volumes:
+      - pgdata:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U $${POSTGRES_USER} -d $${POSTGRES_DB}"]
+      interval: 5s
+      timeout: 5s
+      retries: 12
+      start_period: 5s
+
+  app:
+    build:
+      context: .
+      dockerfile: Dockerfile
+      args:
+        RUST_IMAGE: ${RUST_IMAGE:-rust:1-bookworm}
+        RUNTIME_IMAGE: ${RUNTIME_IMAGE:-debian:bookworm-slim}
+    image: feel-api:${FEEL_TAG:-dev}
+    restart: unless-stopped
+    depends_on:
+      db:
+        condition: service_healthy
+    environment:
+      DATABASE_URL: postgres://${POSTGRES_USER:-feel}:${POSTGRES_PASSWORD:-feel-local-password}@db:5432/${POSTGRES_DB:-feel}
+      BIND_ADDR: 0.0.0.0:8080
+      RUST_LOG: ${RUST_LOG:-info,feel=info}
+      SMS_MOCK_CODE: ${SMS_MOCK_CODE:-123456}
+      TOKEN_TTL_DAYS: ${TOKEN_TTL_DAYS:-30}
+      ENABLE_DEV_API: ${ENABLE_DEV_API:-false}
+    ports:
+      - "${FEEL_PORT:-8080}:8080"
+    healthcheck:
+      test: ["CMD", "curl", "-fsS", "http://127.0.0.1:8080/healthz"]
+      interval: 10s
+      timeout: 3s
+      retries: 5
+      start_period: 15s
+
+volumes:
+  pgdata:
