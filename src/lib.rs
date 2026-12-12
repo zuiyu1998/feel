@@ -2,12 +2,15 @@
 //!
 //! 设计依据：`docs/design/system-design.md`，接口契约：`docs/feel-contracts/openapi.yaml`。
 
+pub mod activity;
 pub mod api;
 pub mod auth;
 pub mod badges;
 pub mod comments;
 pub mod config;
 pub mod db;
+#[cfg(any(debug_assertions, feature = "dev-api"))]
+pub mod dev;
 pub mod error;
 pub mod jobs;
 pub mod reactions;

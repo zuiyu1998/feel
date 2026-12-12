@@ -12,6 +12,7 @@ use serde::de::DeserializeOwned;
 use sqlx::PgPool;
 use tower_http::trace::TraceLayer;
 
+use crate::activity::handler as activity_handler;
 use crate::auth::{self, AuthUser, MaybeUser};
 use crate::badges::handler as badges_handler;
 use crate::comments::handler as comments_handler;
@@ -73,7 +74,16 @@ pub fn router(state: AppState) -> Router {
             "/works/{id}/comments",
             get(comments_handler::list_comments).post(comments_handler::add_comment),
         )
-        .route("/comments/{id}", delete(comments_handler::delete_comment));
+        .route("/comments/{id}", delete(comments_handler::delete_comment))
+        .route("/activity", get(activity_handler::feed));
+
+    // `/dev/*` 双重开关：debug 构建或显式 `--features dev-api` 编译，且运行期开启。
+    #[cfg(any(debug_assertions, feature = "dev-api"))]
+    let api = if state.config.enable_dev_api {
+        api.nest("/dev", crate::dev::routes())
+    } else {
+        api
+    };
 
     Router::new()
         .route("/healthz", get(healthz))

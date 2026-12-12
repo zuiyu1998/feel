@@ -4,7 +4,7 @@ Feel 社区服务端（Rust）。接口以 [docs/feel-contracts](docs/feel-contr
 
 ## 当前进度
 
-M1 骨架 + M2 作品与统计 + M3 评论 + M4 用户与反馈 + M5 徽章已完成。里程碑见设计文档 §11。
+M1–M6 全部完成：契约的 23 个路径 / 25 个操作已全部实现。里程碑见设计文档 §11。
 
 | 端点 | 说明 |
 | --- | --- |
@@ -29,6 +29,13 @@ M1 骨架 + M2 作品与统计 + M3 评论 + M4 用户与反馈 + M5 徽章已�
 | `POST /api/v1/users/{id}/reactions` | 三档反馈（feel / want / pass），双向 feel/want 即连接 |
 | `GET /api/v1/me/badges` | 我的徽章，影响力降序最多 20 |
 | `GET /api/v1/badges/{grantId}` | 徽章详情：规则 + 证据作品 + 派发快照 |
+| `GET /api/v1/activity` | 动态：已连接/互动过的人的作品与徽章事件，倒序最多 30 条 |
+| `POST /api/v1/dev/simulate-reads` | 演示：模拟阅读（仅开发包） |
+| `POST /api/v1/dev/advance-day` | 演示：触发 T+1 派发（仅开发包） |
+| `POST /api/v1/dev/reset` | 演示：重置种子数据（仅开发包） |
+| `POST /api/v1/dev/switch-user` | 演示：切换登录用户（仅开发包） |
+
+`/dev/*` 采用双重开关：debug 构建自动包含，release 构建需 `--features dev-api` 编译，且运行期还需 `ENABLE_DEV_API=true`。release 二进制即使设了该环境变量也不会暴露这些路由。
 
 ## 环境要求
 
@@ -117,7 +124,7 @@ cargo test
 
 未设置 `TEST_DATABASE_URL` 时集成测试打印提示并跳过。
 
-当前：24 个单元测试 + 46 个集成测试（`tests/m1.rs`~`m5.rs`），`cargo clippy --all-targets` 无告警。
+当前：25 个单元测试 + 55 个集成测试（`tests/m1.rs`~`m6.rs`），`cargo clippy --all-targets` 无告警。
 
 ## 目录
 
@@ -139,6 +146,8 @@ src/
 ├── jobs/          # T+1 派发任务与进程内调度
 │   ├── badge_dispatch.rs
 │   └── scheduler.rs
+├── activity/      # 动态流（作品发布 + 徽章派发事件）
+├── dev/           # `/dev/*` 演示接口（编译期 + 运行期双开关）
 ├── users/         # 用户读取、登录建号、资料编辑、统计
 │   └── handler.rs # /me 相关 HTTP handler
 └── api/           # 路由、DTO、时间序列化、错误体中间件
@@ -149,6 +158,7 @@ tests/m2.rs        # 社区列表 / 推荐 / 详情 / UV / 收藏 / 点赞
 tests/m3.rs        # 评论：排序 / 归一化 / 校验 / 级联删除 / 计数
 tests/m4.rs        # 我的主页 / 资料编辑 / 第一印象 / 反馈与连接
 tests/m5.rs        # 徽章详情 / 我的徽章 / T+1 派发幂等与快照
+tests/m6.rs        # 动态流（相关人 / 排序 / 上限）与 dev 接口
 Dockerfile         # 多阶段构建（依赖层缓存、非 root、健康检查）
 compose.yaml       # app + postgres 一键部署
 ```

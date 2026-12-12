@@ -3,6 +3,10 @@ name = "feel"
 version = "0.1.0"
 edition = "2024"
 
+[features]
+# 生产构建默认不编译 /dev/* 演示接口；调试构建自动包含（见 api::router 的 cfg）。
+dev-api = []
+
 [dependencies]
 axum = "0.8"
 tokio = { version = "1", features = ["macros", "rt-multi-thread", "signal", "time", "net"] }

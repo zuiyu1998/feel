@@ -284,3 +284,79 @@ pub struct BadgeDetail {
     #[serde(with = "ts")]
     pub awarded_at: OffsetDateTime,
 }
+
+/// `#/components/schemas/ActivityEvent.kind`
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, sqlx::Type)]
+#[serde(rename_all = "lowercase")]
+#[sqlx(type_name = "activity_kind", rename_all = "lowercase")]
+pub enum ActivityKind {
+    Article,
+    Badge,
+}
+
+/// 动态里的作品事件。
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ActivityArticle {
+    pub id: String,
+    pub title: String,
+    pub excerpt: String,
+    pub cover_url: Option<String>,
+    pub cover_color: String,
+    pub kind: WorkKind,
+    pub unique_views: i64,
+    pub saved_by: i32,
+    pub likes: i32,
+}
+
+/// 动态里的徽章事件。
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ActivityBadge {
+    pub grant_id: String,
+    pub name: String,
+    pub influence: i32,
+    pub description: String,
+    pub article_title: Option<String>,
+}
+
+/// `#/components/schemas/ActivityEvent`
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ActivityEvent {
+    pub id: String,
+    pub kind: ActivityKind,
+    #[serde(with = "ts")]
+    pub at: OffsetDateTime,
+    pub user: User,
+    pub article: Option<ActivityArticle>,
+    pub badge: Option<ActivityBadge>,
+}
+
+/// `/dev/simulate-reads` 请求体。
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SimulateReadsRequest {
+    pub article_id: String,
+    pub count: i64,
+}
+
+/// `/dev/simulate-reads` 响应。
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SimulateReadsResult {
+    pub unique_views: i64,
+}
+
+/// `/dev/advance-day` 响应。
+#[derive(Debug, Serialize)]
+pub struct GrantedResult {
+    pub granted: i64,
+}
+
+/// `/dev/switch-user` 请求体。
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SwitchUserRequest {
+    pub user_id: String,
+}
