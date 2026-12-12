@@ -24,6 +24,13 @@ pub enum ApiError {
     CommentEmpty,
     #[error("comment_too_long")]
     CommentTooLong,
+    #[error("nickname_taken")]
+    NicknameTaken,
+    #[error("nickname_locked")]
+    NicknameLocked,
+    /// 其它参数校验失败：统一 `400 invalid_request`，message 说明具体原因。
+    #[error("{0}")]
+    Invalid(&'static str),
     /// 请求体无法解析等通用 400。
     #[error("invalid_request")]
     InvalidRequest,
@@ -47,11 +54,15 @@ impl ApiError {
             ApiError::LikeRequiresLogin => "like_requires_login",
             ApiError::CommentEmpty => "comment_empty",
             ApiError::CommentTooLong => "comment_too_long",
+            ApiError::NicknameTaken => "nickname_taken",
+            ApiError::NicknameLocked => "nickname_locked",
             ApiError::InvalidPhone => "invalid_phone",
             ApiError::InvalidCode => "invalid_code",
             ApiError::NotFound => "not_found",
             ApiError::Forbidden => "forbidden",
-            ApiError::InvalidRequest | ApiError::Json(_) => "invalid_request",
+            ApiError::InvalidRequest | ApiError::Json(_) | ApiError::Invalid(_) => {
+                "invalid_request"
+            }
             ApiError::Db(_) => "internal",
         }
     }
@@ -66,7 +77,9 @@ impl ApiError {
             | ApiError::InvalidRequest
             | ApiError::CommentEmpty
             | ApiError::CommentTooLong
+            | ApiError::Invalid(_)
             | ApiError::Json(_) => StatusCode::BAD_REQUEST,
+            ApiError::NicknameTaken | ApiError::NicknameLocked => StatusCode::CONFLICT,
             ApiError::Db(_) => StatusCode::INTERNAL_SERVER_ERROR,
         }
     }
@@ -81,7 +94,10 @@ impl ApiError {
             ApiError::InvalidCode => "验证码不正确",
             ApiError::NotFound => "资源不存在",
             ApiError::Forbidden => "没有操作权限",
+            ApiError::NicknameTaken => "昵称已被占用",
+            ApiError::NicknameLocked => "昵称 30 天内只能修改一次",
             ApiError::InvalidRequest | ApiError::Json(_) => "请求参数不合法",
+            ApiError::Invalid(message) => message,
             ApiError::Db(_) => "服务器内部错误",
         }
     }

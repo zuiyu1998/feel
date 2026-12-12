@@ -176,3 +176,71 @@ pub struct AddCommentRequest {
     #[serde(default)]
     pub parent_id: Option<String>,
 }
+
+/// `#/components/schemas/Badge`
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Badge {
+    pub grant_id: String,
+    pub rule_id: String,
+    pub name: String,
+    pub influence: i32,
+    #[serde(with = "ts")]
+    pub awarded_at: OffsetDateTime,
+    pub article_id: String,
+}
+
+/// `#/components/schemas/ProfileStats`
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ProfileStats {
+    pub work_count: i64,
+    pub article_count: i64,
+    pub video_count: i64,
+    pub total_unique_views: i64,
+    pub total_saves: i64,
+}
+
+/// `#/components/schemas/MyProfile`
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct MyProfile {
+    pub user: User,
+    pub preview: Vec<Badge>,
+    pub wall: Vec<Badge>,
+    pub stats: ProfileStats,
+}
+
+/// `#/components/schemas/PersonDetail`
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PersonDetail {
+    pub user: User,
+    pub badges: Vec<Badge>,
+    pub total_badges: i64,
+    pub connected: bool,
+    pub already_reacted: bool,
+    pub community_name: String,
+}
+
+/// `PATCH /me` 请求体（契约要求两个字段都传）。
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct UpdateProfileRequest {
+    pub nickname: String,
+    pub avatar_color: String,
+}
+
+/// `POST /users/{id}/reactions` 请求体。
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ReactionRequest {
+    pub kind: String,
+}
+
+/// `POST /users/{id}/reactions` 响应。
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ReactionResult {
+    pub connected: bool,
+}

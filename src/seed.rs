@@ -175,6 +175,156 @@ const DEMO_LIKES: &[(&str, &str)] = &[
     ("a3", "u1"),
 ];
 
+/// 演示徽章规则：维度阈值与影响力（运营设定的固定配置）。
+struct DemoRule {
+    id: &'static str,
+    name: &'static str,
+    description: &'static str,
+    dimension: &'static str,
+    threshold: i32,
+    influence: i32,
+}
+
+const DEMO_RULES: &[DemoRule] = &[
+    DemoRule {
+        id: "r-views-50",
+        name: "初见",
+        description: "作品被 50 人读到",
+        dimension: "views",
+        threshold: 50,
+        influence: 30,
+    },
+    DemoRule {
+        id: "r-views-100",
+        name: "百人共读",
+        description: "作品被 100 人读到",
+        dimension: "views",
+        threshold: 100,
+        influence: 60,
+    },
+    DemoRule {
+        id: "r-views-150",
+        name: "更远的地方",
+        description: "作品被 150 人读到",
+        dimension: "views",
+        threshold: 150,
+        influence: 90,
+    },
+    DemoRule {
+        id: "r-saves-1",
+        name: "第一份收藏",
+        description: "作品第一次被收藏",
+        dimension: "saves",
+        threshold: 1,
+        influence: 10,
+    },
+];
+
+/// 演示派发记录（与作品统计一致的快照）：u4 有 4 枚，用于验证 preview/wall。
+struct DemoGrant {
+    id: &'static str,
+    rule: &'static str,
+    user: &'static str,
+    work: &'static str,
+    views: i64,
+    unique_views: i64,
+    saved_by: i32,
+    ago: Duration,
+}
+
+const DEMO_GRANTS: &[DemoGrant] = &[
+    DemoGrant {
+        id: "grant-1",
+        rule: "r-views-50",
+        user: "u1",
+        work: "a1",
+        views: 120,
+        unique_views: 80,
+        saved_by: 2,
+        ago: Duration::days(2),
+    },
+    DemoGrant {
+        id: "grant-2",
+        rule: "r-saves-1",
+        user: "u1",
+        work: "a1",
+        views: 120,
+        unique_views: 80,
+        saved_by: 2,
+        ago: Duration::days(2),
+    },
+    DemoGrant {
+        id: "grant-3",
+        rule: "r-views-50",
+        user: "u2",
+        work: "a2",
+        views: 90,
+        unique_views: 60,
+        saved_by: 1,
+        ago: Duration::days(1),
+    },
+    DemoGrant {
+        id: "grant-4",
+        rule: "r-saves-1",
+        user: "u2",
+        work: "a2",
+        views: 90,
+        unique_views: 60,
+        saved_by: 1,
+        ago: Duration::days(1),
+    },
+    DemoGrant {
+        id: "grant-5",
+        rule: "r-saves-1",
+        user: "u3",
+        work: "v1",
+        views: 60,
+        unique_views: 40,
+        saved_by: 2,
+        ago: Duration::days(1),
+    },
+    DemoGrant {
+        id: "grant-6",
+        rule: "r-views-50",
+        user: "u4",
+        work: "v2",
+        views: 200,
+        unique_views: 150,
+        saved_by: 1,
+        ago: Duration::hours(12),
+    },
+    DemoGrant {
+        id: "grant-7",
+        rule: "r-views-100",
+        user: "u4",
+        work: "v2",
+        views: 200,
+        unique_views: 150,
+        saved_by: 1,
+        ago: Duration::hours(12),
+    },
+    DemoGrant {
+        id: "grant-8",
+        rule: "r-views-150",
+        user: "u4",
+        work: "v2",
+        views: 200,
+        unique_views: 150,
+        saved_by: 1,
+        ago: Duration::hours(12),
+    },
+    DemoGrant {
+        id: "grant-9",
+        rule: "r-saves-1",
+        user: "u4",
+        work: "v2",
+        views: 200,
+        unique_views: 150,
+        saved_by: 1,
+        ago: Duration::hours(12),
+    },
+];
+
 struct DemoComment {
     id: &'static str,
     work: &'static str,
@@ -257,6 +407,20 @@ pub async fn demo_dataset(pool: &PgPool) -> Result<(), sqlx::Error> {
     .execute(&mut *tx)
     .await?;
 
+    for rule in DEMO_RULES {
+        sqlx::query(
+            "INSERT INTO badge_rules (id, name, description, dimension, threshold, influence) \
+             VALUES ($1, $2, $3, $4::badge_dimension, $5, $6) ON CONFLICT (id) DO NOTHING",
+        )
+        .bind(rule.id)
+        .bind(rule.name)
+        .bind(rule.description)
+        .bind(rule.dimension)
+        .bind(rule.threshold)
+        .bind(rule.influence)
+        .execute(&mut *tx)
+        .await?;
+    }
     for user in DEMO_USERS {
         sqlx::query(
             "INSERT INTO users (id, nickname, initial, avatar_color, community_id, last_active_at) \
@@ -311,6 +475,24 @@ pub async fn demo_dataset(pool: &PgPool) -> Result<(), sqlx::Error> {
         .bind(work.id)
         .bind(work.views)
         .bind(work.unique_views)
+        .execute(&mut *tx)
+        .await?;
+    }
+
+    for grant in DEMO_GRANTS {
+        sqlx::query(
+            "INSERT INTO grants (id, rule_id, user_id, work_id, snapshot_views, \
+                                 snapshot_unique_views, snapshot_saved_by, awarded_at) \
+             VALUES ($1, $2, $3, $4, $5, $6, $7, $8) ON CONFLICT (id) DO NOTHING",
+        )
+        .bind(grant.id)
+        .bind(grant.rule)
+        .bind(grant.user)
+        .bind(grant.work)
+        .bind(grant.views)
+        .bind(grant.unique_views)
+        .bind(grant.saved_by)
+        .bind(now - grant.ago)
         .execute(&mut *tx)
         .await?;
     }

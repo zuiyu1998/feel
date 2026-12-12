@@ -209,8 +209,18 @@ async fn community_members_sorted_and_exclude_self() {
     let (status, guests) = send(&app, "GET", "/api/v1/community/members", None, None).await;
     assert_eq!(status, StatusCode::OK);
     assert_eq!(ids(&guests), ["u1", "u2", "u3", "u4"], "按最近活跃倒序");
+    let badge_counts: Vec<i64> = guests
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|member| member["badgeCount"].as_i64().unwrap())
+        .collect();
+    assert_eq!(
+        badge_counts,
+        [2, 2, 1, 4],
+        "种子派发的徽章数（u1/u2/u3/u4）"
+    );
     for member in guests.as_array().unwrap() {
-        assert_eq!(member["badgeCount"], 0, "M2 还没有徽章派发");
         assert!(member["user"]["nickname"].is_string());
         assert!(common::is_iso_utc_millis(
             member["lastActiveAt"].as_str().unwrap()

@@ -2,9 +2,12 @@
 
 use sha2::{Digest, Sha256};
 use sqlx::{FromRow, PgPool};
-use time::OffsetDateTime;
+use time::{Duration, OffsetDateTime};
 
-use crate::api::dto::User;
+use crate::api::dto::{ProfileStats, User};
+use crate::error::ApiError;
+
+pub mod handler;
 
 /// MVP 单社区（契约 data-model.md）。
 pub const DEFAULT_COMMUNITY_ID: &str = "c1";
@@ -174,6 +177,100 @@ pub fn initial_of(nickname: &str) -> String {
 pub fn avatar_color_for(phone: &str) -> String {
     let digest = Sha256::digest(phone.as_bytes());
     AVATAR_COLORS[usize::from(digest[0]) % AVATAR_COLORS.len()].to_owned()
+}
+
+/// 昵称长度约束。
+pub const NICKNAME_MIN_CHARS: usize = 2;
+pub const NICKNAME_MAX_CHARS: usize = 20;
+/// 昵称修改冷却期（天）。
+pub const NICKNAME_COOLDOWN_DAYS: i64 = 30;
+
+/// 资料编辑：昵称 2–20 字、全局唯一、30 天内只能改一次（system-design.md §5.9）。
+///
+/// 只改头像时不受 30 天限制，也不刷新 `nicknameChangedAt`。
+pub async fn update_profile(
+    pool: &PgPool,
+    user: &UserRow,
+    nickname: &str,
+    avatar_color: &str,
+) -> Result<UserRow, ApiError> {
+    let nickname = nickname.trim();
+    let length = nickname.chars().count();
+    if !(NICKNAME_MIN_CHARS..=NICKNAME_MAX_CHARS).contains(&length) {
+        return Err(ApiError::Invalid("昵称需 2–20 个字符"));
+    }
+    if !AVATAR_COLORS.contains(&avatar_color) {
+        return Err(ApiError::Invalid("头像颜色不在可选范围内"));
+    }
+
+    let renamed = nickname != user.nickname;
+    if renamed && let Some(changed_at) = user.nickname_changed_at {
+        let unlock_at = changed_at + Duration::days(NICKNAME_COOLDOWN_DAYS);
+        if unlock_at > OffsetDateTime::now_utc() {
+            return Err(ApiError::NicknameLocked);
+        }
+    }
+
+    let initial = if renamed {
+        initial_of(nickname)
+    } else {
+        user.initial.clone()
+    };
+
+    let result = sqlx::query(
+        "UPDATE users SET nickname = $2, initial = $3, avatar_color = $4, \
+             nickname_changed_at = CASE WHEN nickname IS DISTINCT FROM $2 THEN now() \
+                                        ELSE nickname_changed_at END \
+         WHERE id = $1",
+    )
+    .bind(&user.id)
+    .bind(nickname)
+    .bind(&initial)
+    .bind(avatar_color)
+    .execute(pool)
+    .await;
+
+    match result {
+        Ok(_) => {}
+        // 并发改名的唯一索引兜底
+        Err(error) if is_unique_violation(&error) => return Err(ApiError::NicknameTaken),
+        Err(error) => return Err(ApiError::Db(error)),
+    }
+
+    find_by_id(pool, &user.id).await?.ok_or(ApiError::NotFound)
+}
+
+/// 我的主页统计：只统计已发布作品。
+pub async fn profile_stats(pool: &PgPool, user_id: &str) -> Result<ProfileStats, sqlx::Error> {
+    #[derive(FromRow)]
+    struct StatsRow {
+        work_count: i64,
+        article_count: i64,
+        video_count: i64,
+        total_unique_views: i64,
+        total_saves: i64,
+    }
+
+    let row = sqlx::query_as::<_, StatsRow>(
+        "SELECT count(*)::bigint AS work_count, \
+                count(*) FILTER (WHERE w.kind = 'article')::bigint AS article_count, \
+                count(*) FILTER (WHERE w.kind = 'video')::bigint AS video_count, \
+                COALESCE(sum(s.unique_views), 0)::bigint AS total_unique_views, \
+                COALESCE(sum(s.saved_by), 0)::bigint AS total_saves \
+         FROM works w LEFT JOIN article_stats s ON s.article_id = w.id \
+         WHERE w.author_id = $1 AND w.status = 'published'",
+    )
+    .bind(user_id)
+    .fetch_one(pool)
+    .await?;
+
+    Ok(ProfileStats {
+        work_count: row.work_count,
+        article_count: row.article_count,
+        video_count: row.video_count,
+        total_unique_views: row.total_unique_views,
+        total_saves: row.total_saves,
+    })
 }
 
 #[cfg(test)]

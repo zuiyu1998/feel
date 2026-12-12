@@ -16,7 +16,9 @@ use crate::auth::{self, AuthUser, MaybeUser};
 use crate::comments::handler as comments_handler;
 use crate::config::Config;
 use crate::error::ApiError;
+use crate::reactions::handler as reactions_handler;
 use crate::users;
+use crate::users::handler as users_handler;
 use crate::works::handler as works_handler;
 
 pub mod dto;
@@ -44,6 +46,15 @@ pub fn router(state: AppState) -> Router {
         .route("/session", get(get_session))
         .route("/auth/login", post(login))
         .route("/auth/logout", post(logout))
+        .route(
+            "/me",
+            get(users_handler::get_me).patch(users_handler::update_me),
+        )
+        .route("/users/{id}", get(reactions_handler::get_person))
+        .route(
+            "/users/{id}/reactions",
+            post(reactions_handler::post_reaction),
+        )
         .route("/me/works", get(works_handler::my_works))
         .route("/community/members", get(works_handler::community_members))
         .route("/community/works", get(works_handler::community_works))

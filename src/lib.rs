@@ -4,10 +4,12 @@
 
 pub mod api;
 pub mod auth;
+pub mod badges;
 pub mod comments;
 pub mod config;
 pub mod db;
 pub mod error;
+pub mod reactions;
 pub mod seed;
 pub mod users;
 pub mod works;
