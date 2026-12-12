@@ -17,6 +17,9 @@ pub enum ApiError {
     NotFound,
     #[error("forbidden")]
     Forbidden,
+    /// 契约特例：游客点赞返回 `like_requires_login`（authorization.md §3）。
+    #[error("like_requires_login")]
+    LikeRequiresLogin,
     /// 请求体无法解析等通用 400。
     #[error("invalid_request")]
     InvalidRequest,
@@ -37,6 +40,7 @@ impl ApiError {
     pub fn code(&self) -> &'static str {
         match self {
             ApiError::Unauthorized => "unauthorized",
+            ApiError::LikeRequiresLogin => "like_requires_login",
             ApiError::InvalidPhone => "invalid_phone",
             ApiError::InvalidCode => "invalid_code",
             ApiError::NotFound => "not_found",
@@ -48,7 +52,7 @@ impl ApiError {
 
     pub fn status(&self) -> StatusCode {
         match self {
-            ApiError::Unauthorized => StatusCode::UNAUTHORIZED,
+            ApiError::Unauthorized | ApiError::LikeRequiresLogin => StatusCode::UNAUTHORIZED,
             ApiError::Forbidden => StatusCode::FORBIDDEN,
             ApiError::NotFound => StatusCode::NOT_FOUND,
             ApiError::InvalidPhone
@@ -62,6 +66,7 @@ impl ApiError {
     pub fn message(&self) -> &'static str {
         match self {
             ApiError::Unauthorized => "请先登录",
+            ApiError::LikeRequiresLogin => "请先登录后再点赞",
             ApiError::InvalidPhone => "手机号格式不正确",
             ApiError::InvalidCode => "验证码不正确",
             ApiError::NotFound => "资源不存在",
@@ -95,6 +100,11 @@ mod tests {
         assert_eq!(ApiError::Unauthorized.code(), "unauthorized");
         assert_eq!(ApiError::Unauthorized.status(), StatusCode::UNAUTHORIZED);
         assert_eq!(ApiError::InvalidPhone.status(), StatusCode::BAD_REQUEST);
+        assert_eq!(
+            ApiError::LikeRequiresLogin.status(),
+            StatusCode::UNAUTHORIZED
+        );
+        assert_eq!(ApiError::LikeRequiresLogin.code(), "like_requires_login");
         assert_eq!(ApiError::Forbidden.status(), StatusCode::FORBIDDEN);
         assert_eq!(ApiError::NotFound.status(), StatusCode::NOT_FOUND);
         assert_eq!(ApiError::InvalidRequest.code(), "invalid_request");

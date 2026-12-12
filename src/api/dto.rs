@@ -5,6 +5,7 @@ use time::OffsetDateTime;
 
 use super::ts;
 use crate::users::UserRow;
+use crate::works::{WorkKind, WorkStatus};
 
 /// `#/components/schemas/User`
 #[derive(Debug, Serialize)]
@@ -59,6 +60,80 @@ pub struct LoginRequest {
     pub phone: String,
     #[serde(default)]
     pub code: Option<String>,
+}
+
+/// `#/components/schemas/Work`
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Work {
+    pub id: String,
+    pub author_id: String,
+    pub community_id: String,
+    pub title: String,
+    pub body: String,
+    pub status: WorkStatus,
+    #[serde(with = "ts::option")]
+    pub published_at: Option<OffsetDateTime>,
+    #[serde(with = "ts")]
+    pub updated_at: OffsetDateTime,
+    pub kind: WorkKind,
+    pub cover_color: String,
+    pub cover_url: Option<String>,
+    pub duration_seconds: Option<i32>,
+}
+
+/// `#/components/schemas/ArticleStats`
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ArticleStats {
+    pub article_id: String,
+    pub views: i64,
+    pub unique_views: i64,
+    pub saved_by: i32,
+    pub likes: i32,
+}
+
+/// `#/components/schemas/WorkView`
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct WorkView {
+    pub article: Work,
+    pub author: User,
+    pub stats: ArticleStats,
+    pub saved: bool,
+    pub liked: bool,
+    pub community_name: String,
+}
+
+/// `#/components/schemas/CommunityMember`
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CommunityMember {
+    pub user: User,
+    pub badge_count: i64,
+    #[serde(with = "ts")]
+    pub last_active_at: OffsetDateTime,
+}
+
+/// `POST /works/{id}/views` 响应
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ViewCounted {
+    pub counted: bool,
+}
+
+/// `PUT /works/{id}/save` 响应
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SaveState {
+    pub saved: bool,
+}
+
+/// `PUT /works/{id}/like` 响应
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct LikeState {
+    pub liked: bool,
 }
 
 /// `/healthz`（不在契约内，运维用）。

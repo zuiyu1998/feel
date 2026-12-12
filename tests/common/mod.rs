@@ -1,0 +1,122 @@
+//! 集成测试共用工具：建立连接池、迁移、清库、可选的演示数据、HTTP 调用。
+#![allow(dead_code)]
+
+use axum::Router;
+use axum::body::Body;
+use axum::http::{Request, StatusCode, header};
+use feel::api::{AppState, router};
+use feel::config::Config;
+use http_body_util::BodyExt;
+use serde_json::{Value, json};
+use sqlx::PgPool;
+use tower::ServiceExt;
+
+pub fn database_url() -> Option<String> {
+    std::env::var("TEST_DATABASE_URL")
+        .or_else(|_| std::env::var("DATABASE_URL"))
+        .ok()
+}
+
+pub fn skip_notice() {
+    eprintln!("跳过：未配置 TEST_DATABASE_URL");
+}
+
+/// `with_seed = true` 时清库并写入演示数据（4 位用户、5 篇已发布作品、1 篇草稿）。
+pub async fn setup(with_seed: bool) -> Option<(PgPool, Router)> {
+    let url = database_url()?;
+    let pool = PgPool::connect(&url).await.ok()?;
+    feel::db::migrate(&pool).await.ok()?;
+
+    if with_seed {
+        feel::seed::reset(&pool).await.ok()?;
+        feel::seed::demo_dataset(&pool).await.ok()?;
+    } else {
+        sqlx::query("TRUNCATE users CASCADE")
+            .execute(&pool)
+            .await
+            .ok()?;
+    }
+
+    let config = Config {
+        database_url: url,
+        bind_addr: "127.0.0.1:0".parse().unwrap(),
+        enable_dev_api: false,
+        sms_mock_code: "123456".to_owned(),
+        token_ttl_days: 30,
+    };
+    let app = router(AppState::new(config, pool.clone()));
+    Some((pool, app))
+}
+
+pub async fn send(
+    app: &Router,
+    method: &str,
+    uri: &str,
+    token: Option<&str>,
+    body: Option<Value>,
+) -> (StatusCode, Value) {
+    let mut builder = Request::builder()
+        .method(method)
+        .uri(uri)
+        .header(header::CONTENT_TYPE, "application/json");
+    if let Some(token) = token {
+        builder = builder.header(header::AUTHORIZATION, format!("Bearer {token}"));
+    }
+    let body = match body {
+        Some(value) => Body::from(value.to_string()),
+        None => Body::empty(),
+    };
+    let response = app
+        .clone()
+        .oneshot(builder.body(body).unwrap())
+        .await
+        .unwrap();
+    let status = response.status();
+    let bytes = response.into_body().collect().await.unwrap().to_bytes();
+    let value = if bytes.is_empty() {
+        Value::Null
+    } else {
+        serde_json::from_slice(&bytes).unwrap()
+    };
+    (status, value)
+}
+
+/// 用手机号登录，返回 (user_id, token)。
+pub async fn login(app: &Router, phone: &str) -> (String, String) {
+    let (status, body) = send(
+        app,
+        "POST",
+        "/api/v1/auth/login",
+        None,
+        Some(json!({ "phone": phone })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "登录失败: {body}");
+    (
+        body["user"]["id"].as_str().unwrap().to_owned(),
+        body["token"].as_str().unwrap().to_owned(),
+    )
+}
+
+pub fn ids(items: &Value) -> Vec<String> {
+    items
+        .as_array()
+        .expect("应为数组")
+        .iter()
+        .map(|item| {
+            item["id"]
+                .as_str()
+                .or_else(|| item["user"]["id"].as_str())
+                .expect("缺少 id")
+                .to_owned()
+        })
+        .collect()
+}
+
+pub fn is_iso_utc_millis(value: &str) -> bool {
+    // 2026-12-12T08:00:00.000Z
+    value.len() == 24
+        && value.ends_with('Z')
+        && value.as_bytes()[10] == b'T'
+        && value.as_bytes()[19] == b'.'
+}

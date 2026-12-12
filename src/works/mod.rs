@@ -1,0 +1,413 @@
+//! 作品领域：读取、列表排序、UV、收藏与点赞。
+//!
+//! 排序与计数口径见 `docs/design/system-design.md` §5.2、§5.3、§5.6；
+//! 契约字段见 `docs/feel-contracts/openapi.yaml`。
+
+use sqlx::{FromRow, PgPool};
+use time::OffsetDateTime;
+
+use crate::api::dto::{ArticleStats, CommunityMember, Work, WorkView};
+use crate::users::{self, UserRow};
+
+pub mod handler;
+
+/// 社区代表作列表上限（契约没有上限参数，A-06）。
+pub const COMMUNITY_LIMIT: i64 = 50;
+/// 推荐列表上限（契约：最多 20）。
+pub const RECOMMENDED_LIMIT: i64 = 20;
+/// 社区成员列表上限（契约没有上限参数，A-06）。
+pub const MEMBERS_LIMIT: i64 = 50;
+/// 我的作品上限。
+pub const MY_WORKS_LIMIT: i64 = 100;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, sqlx::Type)]
+#[serde(rename_all = "lowercase")]
+#[sqlx(type_name = "work_kind", rename_all = "lowercase")]
+pub enum WorkKind {
+    Article,
+    Video,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, sqlx::Type)]
+#[serde(rename_all = "lowercase")]
+#[sqlx(type_name = "work_status", rename_all = "lowercase")]
+pub enum WorkStatus {
+    Draft,
+    Published,
+}
+
+#[derive(Debug, Clone, FromRow)]
+pub struct WorkRow {
+    pub id: String,
+    pub author_id: String,
+    pub community_id: String,
+    pub title: String,
+    pub body: String,
+    pub status: WorkStatus,
+    pub published_at: Option<OffsetDateTime>,
+    pub updated_at: OffsetDateTime,
+    pub kind: WorkKind,
+    pub cover_color: String,
+    pub cover_url: Option<String>,
+    pub duration_seconds: Option<i32>,
+}
+
+impl From<WorkRow> for Work {
+    fn from(row: WorkRow) -> Self {
+        Self {
+            id: row.id,
+            author_id: row.author_id,
+            community_id: row.community_id,
+            title: row.title,
+            body: row.body,
+            status: row.status,
+            published_at: row.published_at,
+            updated_at: row.updated_at,
+            kind: row.kind,
+            cover_color: row.cover_color,
+            cover_url: row.cover_url,
+            duration_seconds: row.duration_seconds,
+        }
+    }
+}
+
+#[derive(Debug, Clone, FromRow)]
+pub struct StatsRow {
+    pub article_id: String,
+    pub views: i64,
+    pub unique_views: i64,
+    pub saved_by: i32,
+    pub likes: i32,
+}
+
+impl From<StatsRow> for ArticleStats {
+    fn from(row: StatsRow) -> Self {
+        Self {
+            article_id: row.article_id,
+            views: row.views,
+            unique_views: row.unique_views,
+            saved_by: row.saved_by,
+            likes: row.likes,
+        }
+    }
+}
+
+#[derive(Debug, Clone, FromRow)]
+pub struct MemberRow {
+    #[sqlx(flatten)]
+    pub user: UserRow,
+    pub badge_count: i64,
+}
+
+impl From<MemberRow> for CommunityMember {
+    fn from(row: MemberRow) -> Self {
+        Self {
+            last_active_at: row.user.last_active_at,
+            user: row.user.into(),
+            badge_count: row.badge_count,
+        }
+    }
+}
+
+pub async fn find_work(pool: &PgPool, id: &str) -> Result<Option<WorkRow>, sqlx::Error> {
+    sqlx::query_as::<_, WorkRow>("SELECT * FROM works WHERE id = $1")
+        .bind(id)
+        .fetch_optional(pool)
+        .await
+}
+
+/// 作品详情：草稿仅作者本人可见（A-03），其他人按不存在处理。
+pub async fn work_view(
+    pool: &PgPool,
+    id: &str,
+    viewer: Option<&str>,
+) -> Result<Option<WorkView>, sqlx::Error> {
+    let Some(work) = find_work(pool, id).await? else {
+        return Ok(None);
+    };
+    if work.status == WorkStatus::Draft && viewer != Some(work.author_id.as_str()) {
+        return Ok(None);
+    }
+
+    let Some(author) = users::find_by_id(pool, &work.author_id).await? else {
+        return Ok(None);
+    };
+    let stats = match stats_for(pool, &work.id).await? {
+        Some(stats) => stats.into(),
+        None => ArticleStats {
+            article_id: work.id.clone(),
+            views: 0,
+            unique_views: 0,
+            saved_by: 0,
+            likes: 0,
+        },
+    };
+    let (saved, liked) = match viewer {
+        Some(user_id) => (
+            is_saved(pool, &work.id, user_id).await?,
+            is_liked(pool, &work.id, user_id).await?,
+        ),
+        None => (false, false),
+    };
+    let community_name = community_name(pool, &work.community_id)
+        .await?
+        .unwrap_or_default();
+
+    Ok(Some(WorkView {
+        article: work.into(),
+        author: author.into_dto(),
+        stats,
+        saved,
+        liked,
+        community_name,
+    }))
+}
+
+pub async fn stats_for(pool: &PgPool, work_id: &str) -> Result<Option<StatsRow>, sqlx::Error> {
+    sqlx::query_as::<_, StatsRow>("SELECT * FROM article_stats WHERE article_id = $1")
+        .bind(work_id)
+        .fetch_optional(pool)
+        .await
+}
+
+pub async fn community_name(
+    pool: &PgPool,
+    community_id: &str,
+) -> Result<Option<String>, sqlx::Error> {
+    sqlx::query_scalar::<_, String>("SELECT name FROM communities WHERE id = $1")
+        .bind(community_id)
+        .fetch_optional(pool)
+        .await
+}
+
+pub async fn is_saved(pool: &PgPool, work_id: &str, user_id: &str) -> Result<bool, sqlx::Error> {
+    let found = sqlx::query_scalar::<_, i32>(
+        "SELECT 1 FROM work_saves WHERE work_id = $1 AND user_id = $2",
+    )
+    .bind(work_id)
+    .bind(user_id)
+    .fetch_optional(pool)
+    .await?;
+    Ok(found.is_some())
+}
+
+pub async fn is_liked(pool: &PgPool, work_id: &str, user_id: &str) -> Result<bool, sqlx::Error> {
+    let found = sqlx::query_scalar::<_, i32>(
+        "SELECT 1 FROM work_likes WHERE work_id = $1 AND user_id = $2",
+    )
+    .bind(work_id)
+    .bind(user_id)
+    .fetch_optional(pool)
+    .await?;
+    Ok(found.is_some())
+}
+
+/// 社区代表作：已发布、按发布时间倒序。
+pub async fn published_works(pool: &PgPool, limit: i64) -> Result<Vec<WorkRow>, sqlx::Error> {
+    sqlx::query_as::<_, WorkRow>(
+        "SELECT * FROM works WHERE status = 'published' \
+         ORDER BY published_at DESC, id LIMIT $1",
+    )
+    .bind(limit)
+    .fetch_all(pool)
+    .await
+}
+
+/// 推荐：热度 = 去重阅读 + 收藏 × 5，同分按发布时间倒序（§5.6）。
+pub async fn recommended_works(pool: &PgPool, limit: i64) -> Result<Vec<WorkRow>, sqlx::Error> {
+    sqlx::query_as::<_, WorkRow>(
+        "SELECT w.* FROM works w \
+         LEFT JOIN article_stats s ON s.article_id = w.id \
+         WHERE w.status = 'published' \
+         ORDER BY COALESCE(s.unique_views, 0) + COALESCE(s.saved_by, 0) * 5 DESC, \
+                  w.published_at DESC, w.id \
+         LIMIT $1",
+    )
+    .bind(limit)
+    .fetch_all(pool)
+    .await
+}
+
+/// 我的作品：当前用户已发布作品，按发布时间倒序。
+pub async fn my_works(
+    pool: &PgPool,
+    user_id: &str,
+    limit: i64,
+) -> Result<Vec<WorkRow>, sqlx::Error> {
+    sqlx::query_as::<_, WorkRow>(
+        "SELECT * FROM works WHERE author_id = $1 AND status = 'published' \
+         ORDER BY published_at DESC, id LIMIT $2",
+    )
+    .bind(user_id)
+    .bind(limit)
+    .fetch_all(pool)
+    .await
+}
+
+/// 社区成员：按最近活跃倒序，不含自己（游客时 `viewer` 为 `None`）。
+pub async fn community_members(
+    pool: &PgPool,
+    viewer: Option<&str>,
+    limit: i64,
+) -> Result<Vec<MemberRow>, sqlx::Error> {
+    sqlx::query_as::<_, MemberRow>(
+        "SELECT u.id, u.nickname, u.initial, u.avatar_color, u.community_id, \
+                u.last_active_at, u.comment_count, u.replies_received, u.nickname_changed_at, \
+                (SELECT count(*) FROM grants g WHERE g.user_id = u.id) AS badge_count \
+         FROM users u \
+         WHERE ($1::text IS NULL OR u.id <> $1) \
+         ORDER BY u.last_active_at DESC, u.id \
+         LIMIT $2",
+    )
+    .bind(viewer)
+    .bind(limit)
+    .fetch_all(pool)
+    .await
+}
+
+/// UV 的「天」：契约未定义时区（G-12），先用 UTC。
+pub fn uv_day(now: OffsetDateTime) -> time::Date {
+    now.to_offset(time::UtcOffset::UTC).date()
+}
+
+/// 记录一次阅读：总阅读每次 +1；登录用户的 UV 同账号同天只计一次。
+pub async fn record_view(
+    pool: &PgPool,
+    work_id: &str,
+    viewer: Option<&str>,
+) -> Result<bool, sqlx::Error> {
+    let mut tx = pool.begin().await?;
+    sqlx::query("UPDATE article_stats SET views = views + 1 WHERE article_id = $1")
+        .bind(work_id)
+        .execute(&mut *tx)
+        .await?;
+
+    let mut counted = false;
+    if let Some(user_id) = viewer {
+        let inserted = sqlx::query(
+            "INSERT INTO work_view_days (work_id, user_id, view_day) VALUES ($1, $2, $3) \
+             ON CONFLICT (work_id, user_id, view_day) DO NOTHING",
+        )
+        .bind(work_id)
+        .bind(user_id)
+        .bind(uv_day(OffsetDateTime::now_utc()))
+        .execute(&mut *tx)
+        .await?
+        .rows_affected();
+
+        if inserted == 1 {
+            sqlx::query(
+                "UPDATE article_stats SET unique_views = unique_views + 1 WHERE article_id = $1",
+            )
+            .bind(work_id)
+            .execute(&mut *tx)
+            .await?;
+            counted = true;
+        }
+    }
+
+    tx.commit().await?;
+    Ok(counted)
+}
+
+/// 幂等切换收藏，返回最新状态；计数与明细在同一事务内维护。
+pub async fn toggle_save(pool: &PgPool, work_id: &str, user_id: &str) -> Result<bool, sqlx::Error> {
+    let mut tx = pool.begin().await?;
+    // 行锁串行化并发切换，避免计数与明细不一致
+    sqlx::query("SELECT 1 FROM article_stats WHERE article_id = $1 FOR UPDATE")
+        .bind(work_id)
+        .fetch_optional(&mut *tx)
+        .await?
+        .ok_or(sqlx::Error::RowNotFound)?;
+
+    let removed = sqlx::query("DELETE FROM work_saves WHERE work_id = $1 AND user_id = $2")
+        .bind(work_id)
+        .bind(user_id)
+        .execute(&mut *tx)
+        .await?
+        .rows_affected();
+
+    let saved = if removed == 0 {
+        sqlx::query("INSERT INTO work_saves (work_id, user_id) VALUES ($1, $2)")
+            .bind(work_id)
+            .bind(user_id)
+            .execute(&mut *tx)
+            .await?;
+        sqlx::query("UPDATE article_stats SET saved_by = saved_by + 1 WHERE article_id = $1")
+            .bind(work_id)
+            .execute(&mut *tx)
+            .await?;
+        true
+    } else {
+        sqlx::query("UPDATE article_stats SET saved_by = saved_by - 1 WHERE article_id = $1")
+            .bind(work_id)
+            .execute(&mut *tx)
+            .await?;
+        false
+    };
+
+    tx.commit().await?;
+    Ok(saved)
+}
+
+/// 幂等切换点赞，返回最新状态。
+pub async fn toggle_like(pool: &PgPool, work_id: &str, user_id: &str) -> Result<bool, sqlx::Error> {
+    let mut tx = pool.begin().await?;
+    sqlx::query("SELECT 1 FROM article_stats WHERE article_id = $1 FOR UPDATE")
+        .bind(work_id)
+        .fetch_optional(&mut *tx)
+        .await?
+        .ok_or(sqlx::Error::RowNotFound)?;
+
+    let removed = sqlx::query("DELETE FROM work_likes WHERE work_id = $1 AND user_id = $2")
+        .bind(work_id)
+        .bind(user_id)
+        .execute(&mut *tx)
+        .await?
+        .rows_affected();
+
+    let liked = if removed == 0 {
+        sqlx::query("INSERT INTO work_likes (work_id, user_id) VALUES ($1, $2)")
+            .bind(work_id)
+            .bind(user_id)
+            .execute(&mut *tx)
+            .await?;
+        sqlx::query("UPDATE article_stats SET likes = likes + 1 WHERE article_id = $1")
+            .bind(work_id)
+            .execute(&mut *tx)
+            .await?;
+        true
+    } else {
+        sqlx::query("UPDATE article_stats SET likes = likes - 1 WHERE article_id = $1")
+            .bind(work_id)
+            .execute(&mut *tx)
+            .await?;
+        false
+    };
+
+    tx.commit().await?;
+    Ok(liked)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use time::macros::datetime;
+
+    #[test]
+    fn uv_day_uses_utc() {
+        // 北京时间 2026-12-13 00:30 仍是 UTC 的 12-12
+        let beijing_late = datetime!(2026-12-13 00:30:00 +08:00);
+        assert_eq!(uv_day(beijing_late).to_string(), "2026-12-12");
+
+        // UTC 23:59 与 00:01 分属两天
+        assert_eq!(
+            uv_day(datetime!(2026-12-12 23:59:00 UTC)).to_string(),
+            "2026-12-12"
+        );
+        assert_eq!(
+            uv_day(datetime!(2026-12-13 00:01:00 UTC)).to_string(),
+            "2026-12-13"
+        );
+    }
+}

@@ -6,7 +6,7 @@ use axum::extract::{FromRequest, Request, State};
 use axum::http::header::CONTENT_TYPE;
 use axum::http::{HeaderMap, HeaderValue, StatusCode};
 use axum::response::Response;
-use axum::routing::{get, post};
+use axum::routing::{get, post, put};
 use axum::{Json, Router};
 use serde::de::DeserializeOwned;
 use sqlx::PgPool;
@@ -16,6 +16,7 @@ use crate::auth::{self, AuthUser, MaybeUser};
 use crate::config::Config;
 use crate::error::ApiError;
 use crate::users;
+use crate::works::handler as works_handler;
 
 pub mod dto;
 pub mod ts;
@@ -41,7 +42,18 @@ pub fn router(state: AppState) -> Router {
     let api = Router::new()
         .route("/session", get(get_session))
         .route("/auth/login", post(login))
-        .route("/auth/logout", post(logout));
+        .route("/auth/logout", post(logout))
+        .route("/me/works", get(works_handler::my_works))
+        .route("/community/members", get(works_handler::community_members))
+        .route("/community/works", get(works_handler::community_works))
+        .route(
+            "/community/works/recommended",
+            get(works_handler::recommended_works),
+        )
+        .route("/works/{id}", get(works_handler::get_work))
+        .route("/works/{id}/views", post(works_handler::record_view))
+        .route("/works/{id}/save", put(works_handler::toggle_save))
+        .route("/works/{id}/like", put(works_handler::toggle_like));
 
     Router::new()
         .route("/healthz", get(healthz))

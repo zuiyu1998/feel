@@ -4,7 +4,7 @@ Feel 社区服务端（Rust）。接口以 [docs/feel-contracts](docs/feel-contr
 
 ## 当前进度
 
-M1 骨架已完成：配置、数据库迁移、健康检查、会话 / 登录 / 登出。里程碑见设计文档 §11。
+M1 骨架 + M2 作品与统计已完成。里程碑见设计文档 §11。
 
 | 端点 | 说明 |
 | --- | --- |
@@ -12,6 +12,14 @@ M1 骨架已完成：配置、数据库迁移、健康检查、会话 / 登录 /
 | `GET /api/v1/session` | 当前会话：`{ signedIn, user }`，游客可读 |
 | `POST /api/v1/auth/login` | 手机号登录（v1 固定验证码 `123456`），返回会话 + `token`（G-14） |
 | `POST /api/v1/auth/logout` | 使当前 Bearer token 失效，返回 204 |
+| `GET /api/v1/community/members` | 社区成员，最近活跃倒序，登录后不含自己 |
+| `GET /api/v1/community/works` | 社区代表作，已发布按发布时间倒序 |
+| `GET /api/v1/community/works/recommended` | 推荐，热度 = 去重阅读 + 收藏 × 5，最多 20 |
+| `GET /api/v1/works/{id}` | 作品详情：作者、统计、我的收藏/点赞态；草稿仅作者可见 |
+| `POST /api/v1/works/{id}/views` | 记录阅读：总阅读 +1，UV 同账号同天只计一次 |
+| `PUT /api/v1/works/{id}/save` | 收藏幂等切换（需登录） |
+| `PUT /api/v1/works/{id}/like` | 点赞幂等切换，游客 401 `like_requires_login` |
+| `GET /api/v1/me/works` | 我的已发布作品（需登录） |
 
 ## 环境要求
 
@@ -46,13 +54,21 @@ cargo run
 
 启动时自动按顺序执行 `migrations/`（`sqlx::migrate!` 已编进二进制），不需要手动迁移。
 
+写入演示数据（4 位用户、5 篇已发布作品、1 篇草稿；开发/演示用，会先清空业务数据）：
+
+```sh
+cargo run -- seed
+```
+
 冒烟：
 
 ```sh
 curl http://127.0.0.1:8080/healthz
+curl http://127.0.0.1:8080/api/v1/community/works/recommended
 curl -X POST http://127.0.0.1:8080/api/v1/auth/login \
-  -H 'Content-Type: application/json' -d '{"phone":"13800001234"}'
-curl http://127.0.0.1:8080/api/v1/session -H 'Authorization: Bearer <token>'
+  -H 'Content-Type: application/json' -d '{"phone":"13800000001"}'
+curl http://127.0.0.1:8080/api/v1/works/a1
+curl -X POST http://127.0.0.1:8080/api/v1/works/a1/views -H 'Authorization: Bearer <token>'
 ```
 
 ## Docker 一键部署
@@ -90,21 +106,26 @@ cargo test
 
 未设置 `TEST_DATABASE_URL` 时集成测试打印提示并跳过。
 
-当前：15 个单元测试 + 11 个集成测试，`cargo clippy --all-targets` 无告警。
+当前：16 个单元测试 + 21 个集成测试（`tests/m1.rs`、`tests/m2.rs`），`cargo clippy --all-targets` 无告警。
 
 ## 目录
 
 ```
 src/
-├── main.rs        # 启动：配置、连接池、迁移、路由、优雅关闭
+├── main.rs        # 启动（含 seed 子命令）：配置、连接池、迁移、路由、优雅关闭
 ├── config.rs      # 环境变量配置
 ├── db.rs          # 连接池与迁移
 ├── error.rs       # ApiError → { code, message }
+├── seed.rs        # 演示数据（feel seed 与集成测试共用）
 ├── auth/          # token 签发校验、AuthUser / MaybeUser 提取器
 ├── users/         # 用户读取、登录自动建号（A-01）
+├── works/         # 作品列表/详情、UV、收藏、点赞
+│   └── handler.rs # 作品相关 HTTP handler
 └── api/           # 路由、DTO、时间序列化、错误体中间件
 migrations/        # 0001_init.sql：完整数据模型
-tests/m1.rs        # 会话 / 登录 / 登出集成测试
+tests/common/      # 测试共用工具（建库、清库、HTTP 调用）
+tests/m1.rs        # 会话 / 登录 / 登出
+tests/m2.rs        # 社区列表 / 推荐 / 详情 / UV / 收藏 / 点赞
 Dockerfile         # 多阶段构建（依赖层缓存、非 root、健康检查）
 compose.yaml       # app + postgres 一键部署
 ```

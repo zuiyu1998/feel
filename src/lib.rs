@@ -7,4 +7,6 @@ pub mod auth;
 pub mod config;
 pub mod db;
 pub mod error;
+pub mod seed;
 pub mod users;
+pub mod works;

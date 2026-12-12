@@ -3,93 +3,47 @@
 //! 需要 PostgreSQL：设置 `TEST_DATABASE_URL`（或 `DATABASE_URL`）指向可清空的测试库，
 //! 例如 `postgres://feel@127.0.0.1:55432/feel_test`。未设置时整组用例跳过并打印提示。
 
-use axum::Router;
+mod common;
+
 use axum::body::Body;
 use axum::http::{Request, StatusCode, header};
-use feel::api::{AppState, router};
-use feel::config::Config;
+use common::{send, setup};
 use http_body_util::BodyExt;
 use serde_json::{Value, json};
 use serial_test::serial;
-use sqlx::PgPool;
 use tower::ServiceExt;
 
-async fn test_database_url() -> Option<String> {
-    std::env::var("TEST_DATABASE_URL")
-        .or_else(|_| std::env::var("DATABASE_URL"))
-        .ok()
-}
-
-async fn setup() -> Option<(PgPool, Router)> {
-    let url = test_database_url().await?;
-    let pool = PgPool::connect(&url).await.ok()?;
-    feel::db::migrate(&pool).await.ok()?;
-    sqlx::query("TRUNCATE users CASCADE")
-        .execute(&pool)
-        .await
-        .ok()?;
-
-    let config = Config {
-        database_url: url,
-        bind_addr: "127.0.0.1:0".parse().unwrap(),
-        enable_dev_api: false,
-        sms_mock_code: "123456".to_owned(),
-        token_ttl_days: 30,
+#[tokio::test]
+#[serial]
+async fn healthz_reports_database_up() {
+    let Some((_pool, app)) = setup(false).await else {
+        common::skip_notice();
+        return;
     };
-    let app = router(AppState::new(config, pool.clone()));
-    Some((pool, app))
+    let (status, body) = send(&app, "GET", "/healthz", None, None).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(body["status"], "ok");
+    assert_eq!(body["db"], "up");
 }
 
-async fn send(
-    app: &Router,
-    method: &str,
-    uri: &str,
-    token: Option<&str>,
-    body: Option<Value>,
-) -> (StatusCode, Value) {
-    let mut builder = Request::builder()
-        .method(method)
-        .uri(uri)
-        .header(header::CONTENT_TYPE, "application/json");
-    if let Some(token) = token {
-        builder = builder.header(header::AUTHORIZATION, format!("Bearer {token}"));
-    }
-    let body = match body {
-        Some(value) => Body::from(value.to_string()),
-        None => Body::empty(),
+#[tokio::test]
+#[serial]
+async fn session_without_token_is_guest() {
+    let Some((_pool, app)) = setup(false).await else {
+        common::skip_notice();
+        return;
     };
-    let response = app
-        .clone()
-        .oneshot(builder.body(body).unwrap())
-        .await
-        .unwrap();
-    let status = response.status();
-    let bytes = response.into_body().collect().await.unwrap().to_bytes();
-    let value = if bytes.is_empty() {
-        Value::Null
-    } else {
-        serde_json::from_slice(&bytes).unwrap()
-    };
-    (status, value)
-}
-
-fn login_body(phone: &str) -> Value {
-    json!({ "phone": phone })
-}
-
-fn is_iso_utc_millis(value: &str) -> bool {
-    // 2026-12-12T08:00:00.000Z
-    value.len() == 24
-        && value.ends_with('Z')
-        && value.as_bytes()[10] == b'T'
-        && value.as_bytes()[19] == b'.'
+    let (status, body) = send(&app, "GET", "/api/v1/session", None, None).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(body["signedIn"], false);
+    assert!(body["user"].is_null());
 }
 
 #[tokio::test]
 #[serial]
 async fn json_responses_declare_charset() {
-    let Some((_pool, app)) = setup().await else {
-        eprintln!("跳过：未配置 TEST_DATABASE_URL");
+    let Some((_pool, app)) = setup(false).await else {
+        common::skip_notice();
         return;
     };
     let response = app
@@ -103,7 +57,6 @@ async fn json_responses_declare_charset() {
         )
         .await
         .unwrap();
-    assert_eq!(response.status(), StatusCode::OK);
     assert_eq!(
         response.headers()[header::CONTENT_TYPE],
         "application/json; charset=utf-8"
@@ -112,35 +65,9 @@ async fn json_responses_declare_charset() {
 
 #[tokio::test]
 #[serial]
-async fn healthz_reports_database_up() {
-    let Some((_pool, app)) = setup().await else {
-        eprintln!("跳过：未配置 TEST_DATABASE_URL");
-        return;
-    };
-    let (status, body) = send(&app, "GET", "/healthz", None, None).await;
-    assert_eq!(status, StatusCode::OK);
-    assert_eq!(body["status"], "ok");
-    assert_eq!(body["db"], "up");
-}
-
-#[tokio::test]
-#[serial]
-async fn session_without_token_is_guest() {
-    let Some((_pool, app)) = setup().await else {
-        eprintln!("跳过：未配置 TEST_DATABASE_URL");
-        return;
-    };
-    let (status, body) = send(&app, "GET", "/api/v1/session", None, None).await;
-    assert_eq!(status, StatusCode::OK);
-    assert_eq!(body["signedIn"], false);
-    assert!(body["user"].is_null());
-}
-
-#[tokio::test]
-#[serial]
 async fn login_creates_user_with_default_profile() {
-    let Some((_pool, app)) = setup().await else {
-        eprintln!("跳过：未配置 TEST_DATABASE_URL");
+    let Some((_pool, app)) = setup(false).await else {
+        common::skip_notice();
         return;
     };
 
@@ -149,7 +76,7 @@ async fn login_creates_user_with_default_profile() {
         "POST",
         "/api/v1/auth/login",
         None,
-        Some(login_body("13800001234")),
+        Some(login_body_placeholder("13800001234")),
     )
     .await;
 
@@ -161,7 +88,7 @@ async fn login_creates_user_with_default_profile() {
     assert_eq!(body["user"]["commentCount"], 0);
     assert!(body["user"]["nicknameChangedAt"].is_null());
     assert!(
-        is_iso_utc_millis(body["user"]["lastActiveAt"].as_str().unwrap()),
+        common::is_iso_utc_millis(body["user"]["lastActiveAt"].as_str().unwrap()),
         "lastActiveAt 应为 ISO-8601 UTC 毫秒: {}",
         body["user"]["lastActiveAt"]
     );
@@ -170,8 +97,8 @@ async fn login_creates_user_with_default_profile() {
         .as_str()
         .expect("登录响应应包含 token（G-14）");
     assert_eq!(token.len(), 64);
-
     let user_id = body["user"]["id"].as_str().unwrap().to_owned();
+
     let (status, session) = send(&app, "GET", "/api/v1/session", Some(token), None).await;
     assert_eq!(status, StatusCode::OK);
     assert_eq!(session["signedIn"], true);
@@ -181,8 +108,8 @@ async fn login_creates_user_with_default_profile() {
 #[tokio::test]
 #[serial]
 async fn malformed_json_returns_contract_error() {
-    let Some((_pool, app)) = setup().await else {
-        eprintln!("跳过：未配置 TEST_DATABASE_URL");
+    let Some((_pool, app)) = setup(false).await else {
+        common::skip_notice();
         return;
     };
     let response = app
@@ -211,8 +138,8 @@ async fn malformed_json_returns_contract_error() {
 #[tokio::test]
 #[serial]
 async fn login_requires_valid_phone() {
-    let Some((_pool, app)) = setup().await else {
-        eprintln!("跳过：未配置 TEST_DATABASE_URL");
+    let Some((_pool, app)) = setup(false).await else {
+        common::skip_notice();
         return;
     };
     let (status, body) = send(
@@ -220,7 +147,7 @@ async fn login_requires_valid_phone() {
         "POST",
         "/api/v1/auth/login",
         None,
-        Some(login_body("12345")),
+        Some(json!({ "phone": "12345" })),
     )
     .await;
     assert_eq!(status, StatusCode::BAD_REQUEST);
@@ -231,8 +158,8 @@ async fn login_requires_valid_phone() {
 #[tokio::test]
 #[serial]
 async fn login_validates_optional_code() {
-    let Some((_pool, app)) = setup().await else {
-        eprintln!("跳过：未配置 TEST_DATABASE_URL");
+    let Some((_pool, app)) = setup(false).await else {
+        common::skip_notice();
         return;
     };
 
@@ -261,37 +188,18 @@ async fn login_validates_optional_code() {
 #[tokio::test]
 #[serial]
 async fn same_phone_maps_to_same_user() {
-    let Some((_pool, app)) = setup().await else {
-        eprintln!("跳过：未配置 TEST_DATABASE_URL");
+    let Some((_pool, app)) = setup(false).await else {
+        common::skip_notice();
         return;
     };
 
-    let (_, first) = send(
-        &app,
-        "POST",
-        "/api/v1/auth/login",
-        None,
-        Some(login_body("13800001234")),
-    )
-    .await;
-    let (_, second) = send(
-        &app,
-        "POST",
-        "/api/v1/auth/login",
-        None,
-        Some(login_body("13800001234")),
-    )
-    .await;
+    let (first_id, first_token) = common::login(&app, "13800001234").await;
+    let (second_id, second_token) = common::login(&app, "13800001234").await;
+    assert_eq!(first_id, second_id);
+    assert_ne!(first_token, second_token, "每次登录签发独立 token");
 
-    assert_eq!(first["user"]["id"], second["user"]["id"]);
-    assert_ne!(first["token"], second["token"], "每次登录签发独立 token");
-
-    // 两个 token 都应有效（多端登录）。
-    for token in [
-        first["token"].as_str().unwrap(),
-        second["token"].as_str().unwrap(),
-    ] {
-        let (status, session) = send(&app, "GET", "/api/v1/session", Some(token), None).await;
+    for token in [first_token, second_token] {
+        let (status, session) = send(&app, "GET", "/api/v1/session", Some(&token), None).await;
         assert_eq!(status, StatusCode::OK);
         assert_eq!(session["signedIn"], true);
     }
@@ -300,8 +208,8 @@ async fn same_phone_maps_to_same_user() {
 #[tokio::test]
 #[serial]
 async fn nickname_collision_gets_stable_suffix() {
-    let Some((_pool, app)) = setup().await else {
-        eprintln!("跳过：未配置 TEST_DATABASE_URL");
+    let Some((_pool, app)) = setup(false).await else {
+        common::skip_notice();
         return;
     };
 
@@ -310,7 +218,7 @@ async fn nickname_collision_gets_stable_suffix() {
         "POST",
         "/api/v1/auth/login",
         None,
-        Some(login_body("13800001234")),
+        Some(json!({ "phone": "13800001234" })),
     )
     .await;
     let (status, second) = send(
@@ -318,7 +226,7 @@ async fn nickname_collision_gets_stable_suffix() {
         "POST",
         "/api/v1/auth/login",
         None,
-        Some(login_body("13900001234")),
+        Some(json!({ "phone": "13900001234" })),
     )
     .await;
 
@@ -332,40 +240,30 @@ async fn nickname_collision_gets_stable_suffix() {
 #[tokio::test]
 #[serial]
 async fn logout_invalidates_only_current_token() {
-    let Some((_pool, app)) = setup().await else {
-        eprintln!("跳过：未配置 TEST_DATABASE_URL");
+    let Some((_pool, app)) = setup(false).await else {
+        common::skip_notice();
         return;
     };
 
-    let (_, first) = send(
-        &app,
-        "POST",
-        "/api/v1/auth/login",
-        None,
-        Some(login_body("13800001234")),
-    )
-    .await;
-    let (_, second) = send(
-        &app,
-        "POST",
-        "/api/v1/auth/login",
-        None,
-        Some(login_body("13800001234")),
-    )
-    .await;
-    let first_token = first["token"].as_str().unwrap();
-    let second_token = second["token"].as_str().unwrap();
+    let (_, first_token) = common::login(&app, "13800001234").await;
+    let (_, second_token) = common::login(&app, "13800001234").await;
 
-    let (status, _) = send(&app, "POST", "/api/v1/auth/logout", Some(first_token), None).await;
+    let (status, _) = send(
+        &app,
+        "POST",
+        "/api/v1/auth/logout",
+        Some(&first_token),
+        None,
+    )
+    .await;
     assert_eq!(status, StatusCode::NO_CONTENT);
 
-    let (_, session) = send(&app, "GET", "/api/v1/session", Some(first_token), None).await;
+    let (_, session) = send(&app, "GET", "/api/v1/session", Some(&first_token), None).await;
     assert_eq!(session["signedIn"], false, "已登出的 token 失效");
 
-    let (_, session) = send(&app, "GET", "/api/v1/session", Some(second_token), None).await;
+    let (_, session) = send(&app, "GET", "/api/v1/session", Some(&second_token), None).await;
     assert_eq!(session["signedIn"], true, "另一台设备的 token 不受影响");
 
-    // 未登录/失效 token 登出 → 401 unauthorized
     let (status, body) = send(&app, "POST", "/api/v1/auth/logout", Some("deadbeef"), None).await;
     assert_eq!(status, StatusCode::UNAUTHORIZED);
     assert_eq!(body["code"], "unauthorized");
@@ -374,12 +272,16 @@ async fn logout_invalidates_only_current_token() {
 #[tokio::test]
 #[serial]
 async fn expired_or_unknown_token_is_guest() {
-    let Some((_pool, app)) = setup().await else {
-        eprintln!("跳过：未配置 TEST_DATABASE_URL");
+    let Some((_pool, app)) = setup(false).await else {
+        common::skip_notice();
         return;
     };
     let (status, body) = send(&app, "GET", "/api/v1/session", Some("not-a-token"), None).await;
     assert_eq!(status, StatusCode::OK);
     assert_eq!(body["signedIn"], false);
     assert!(body["user"].is_null());
+}
+
+fn login_body_placeholder(phone: &str) -> Value {
+    json!({ "phone": phone })
 }

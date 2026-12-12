@@ -1,8 +1,9 @@
 use std::error::Error;
+use std::io;
 
 use feel::api::{AppState, router};
 use feel::config::Config;
-use feel::db;
+use feel::{db, seed};
 use tokio::net::TcpListener;
 use tracing_subscriber::EnvFilter;
 
@@ -14,6 +15,24 @@ async fn main() -> Result<(), Box<dyn Error>> {
         )
         .init();
 
+    match std::env::args().nth(1).as_deref() {
+        None => serve().await,
+        Some("seed") => seed_database().await,
+        Some("help" | "-h" | "--help") => {
+            println!(
+                "用法: feel [子命令]\n\n  (无)   启动 HTTP 服务\n  seed   清空并写入演示数据（开发用）"
+            );
+            Ok(())
+        }
+        Some(other) => Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            format!("未知子命令 {other}（可用: seed）"),
+        )
+        .into()),
+    }
+}
+
+async fn serve() -> Result<(), Box<dyn Error>> {
     let config = Config::from_env()?;
     let pool = db::connect(&config.database_url).await?;
     db::migrate(&pool).await?;
@@ -24,6 +43,17 @@ async fn main() -> Result<(), Box<dyn Error>> {
     axum::serve(listener, router(AppState::new(config, pool)))
         .with_graceful_shutdown(shutdown_signal())
         .await?;
+    Ok(())
+}
+
+/// `feel seed`：开发/演示用，先清空业务数据再写入固定种子。
+async fn seed_database() -> Result<(), Box<dyn Error>> {
+    let config = Config::from_env()?;
+    let pool = db::connect(&config.database_url).await?;
+    db::migrate(&pool).await?;
+    seed::reset(&pool).await?;
+    seed::demo_dataset(&pool).await?;
+    tracing::info!("演示数据已写入（4 位用户、5 篇已发布作品、1 篇草稿）");
     Ok(())
 }
 

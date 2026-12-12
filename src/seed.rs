@@ -1,0 +1,295 @@
+//! 演示数据：`feel seed` 命令与集成测试共用（M6 的 `/dev/reset` 也会复用）。
+
+use sqlx::PgPool;
+use time::{Duration, OffsetDateTime};
+
+use crate::works::{WorkKind, WorkStatus};
+
+pub const COMMUNITY_ID: &str = "c1";
+
+struct DemoUser {
+    id: &'static str,
+    nickname: &'static str,
+    initial: &'static str,
+    color: &'static str,
+    phone: &'static str,
+    last_active_ago: Duration,
+}
+
+const DEMO_USERS: &[DemoUser] = &[
+    DemoUser {
+        id: "u1",
+        nickname: "林间",
+        initial: "林",
+        color: "#F97316",
+        phone: "13800000001",
+        last_active_ago: Duration::minutes(5),
+    },
+    DemoUser {
+        id: "u2",
+        nickname: "阿岚",
+        initial: "阿",
+        color: "#8B5CF6",
+        phone: "13800000002",
+        last_active_ago: Duration::hours(2),
+    },
+    DemoUser {
+        id: "u3",
+        nickname: "河边的猫",
+        initial: "河",
+        color: "#10B981",
+        phone: "13800000003",
+        last_active_ago: Duration::days(1),
+    },
+    DemoUser {
+        id: "u4",
+        nickname: "小满",
+        initial: "小",
+        color: "#EC4899",
+        phone: "13800000004",
+        last_active_ago: Duration::days(3),
+    },
+];
+
+struct DemoWork {
+    id: &'static str,
+    author: &'static str,
+    title: &'static str,
+    body: &'static str,
+    kind: WorkKind,
+    status: WorkStatus,
+    cover_color: &'static str,
+    cover_url: Option<&'static str>,
+    duration_seconds: Option<i32>,
+    published_ago: Option<Duration>,
+    views: i64,
+    unique_views: i64,
+}
+
+const DEMO_WORKS: &[DemoWork] = &[
+    DemoWork {
+        id: "a1",
+        author: "u1",
+        title: "把日子过成一张明信片",
+        body: "周末把旧相机翻出来，沿着河堤走了两个小时。\n\n拍到第三卷的时候忽然明白：所谓松弛，大概就是把注意力放回眼前。",
+        kind: WorkKind::Article,
+        status: WorkStatus::Published,
+        cover_color: "#FDE68A",
+        cover_url: None,
+        duration_seconds: None,
+        published_ago: Some(Duration::hours(6)),
+        views: 120,
+        unique_views: 80,
+    },
+    DemoWork {
+        id: "a2",
+        author: "u2",
+        title: "凌晨四点的菜市场",
+        body: "第一次跟着摊主进了批发市场。灯是冷白的，人是热的。",
+        kind: WorkKind::Article,
+        status: WorkStatus::Published,
+        cover_color: "#FCA5A5",
+        cover_url: None,
+        duration_seconds: None,
+        published_ago: Some(Duration::days(1)),
+        views: 90,
+        unique_views: 60,
+    },
+    DemoWork {
+        id: "v1",
+        author: "u3",
+        title: "在山里住了一个月",
+        body: "没有信号的三十天，记录了一些风声和火塘。",
+        kind: WorkKind::Video,
+        status: WorkStatus::Published,
+        cover_color: "#86EFAC",
+        cover_url: None,
+        duration_seconds: Some(620),
+        published_ago: Some(Duration::days(2)),
+        views: 60,
+        unique_views: 40,
+    },
+    DemoWork {
+        id: "a3",
+        author: "u1",
+        title: "写给三十年后的自己",
+        body: "如果那时候还能认出这行字，就说明我们都还过得不错。",
+        kind: WorkKind::Article,
+        status: WorkStatus::Published,
+        cover_color: "#BFDBFE",
+        cover_url: None,
+        duration_seconds: None,
+        published_ago: Some(Duration::days(3)),
+        views: 30,
+        unique_views: 20,
+    },
+    DemoWork {
+        id: "v2",
+        author: "u4",
+        title: "街角的手风琴",
+        body: "下班路上遇到的老人，拉了一首没人点名的曲子。",
+        kind: WorkKind::Video,
+        status: WorkStatus::Published,
+        cover_color: "#C4B5FD",
+        cover_url: None,
+        duration_seconds: Some(245),
+        published_ago: Some(Duration::hours(12)),
+        views: 200,
+        unique_views: 150,
+    },
+    DemoWork {
+        id: "a4",
+        author: "u2",
+        title: "还没写完的草稿",
+        body: "（草稿，不应该出现在任何列表里）",
+        kind: WorkKind::Article,
+        status: WorkStatus::Draft,
+        cover_color: "#E5E7EB",
+        cover_url: None,
+        duration_seconds: None,
+        published_ago: None,
+        views: 0,
+        unique_views: 0,
+    },
+];
+
+/// 演示用的收藏 / 点赞关系：(作品, 用户)。
+const DEMO_SAVES: &[(&str, &str)] = &[
+    ("a1", "u2"),
+    ("a1", "u3"),
+    ("a2", "u1"),
+    ("v1", "u1"),
+    ("v1", "u2"),
+    ("v2", "u1"),
+];
+const DEMO_LIKES: &[(&str, &str)] = &[
+    ("a1", "u2"),
+    ("a1", "u3"),
+    ("a1", "u4"),
+    ("a2", "u1"),
+    ("v1", "u1"),
+    ("v1", "u2"),
+    ("v1", "u3"),
+    ("v2", "u2"),
+    ("v2", "u4"),
+    ("a3", "u1"),
+];
+
+/// 清空业务数据（保留表结构与迁移记录），供 `feel seed` 与测试使用。
+pub async fn reset(pool: &PgPool) -> Result<(), sqlx::Error> {
+    sqlx::query("TRUNCATE users CASCADE").execute(pool).await?;
+    sqlx::query("TRUNCATE badge_rules CASCADE")
+        .execute(pool)
+        .await?;
+    sqlx::query(
+        "INSERT INTO communities (id, name) VALUES ($1, 'Feel 社区') ON CONFLICT (id) DO NOTHING",
+    )
+    .bind(COMMUNITY_ID)
+    .execute(pool)
+    .await?;
+    Ok(())
+}
+
+/// 写入演示数据（幂等：固定 ID + ON CONFLICT DO NOTHING）。
+pub async fn demo_dataset(pool: &PgPool) -> Result<(), sqlx::Error> {
+    let now = OffsetDateTime::now_utc();
+    let mut tx = pool.begin().await?;
+
+    sqlx::query(
+        "INSERT INTO communities (id, name) VALUES ($1, 'Feel 社区') ON CONFLICT (id) DO NOTHING",
+    )
+    .bind(COMMUNITY_ID)
+    .execute(&mut *tx)
+    .await?;
+
+    for user in DEMO_USERS {
+        sqlx::query(
+            "INSERT INTO users (id, nickname, initial, avatar_color, community_id, last_active_at) \
+             VALUES ($1, $2, $3, $4, $5, $6) ON CONFLICT (id) DO NOTHING",
+        )
+        .bind(user.id)
+        .bind(user.nickname)
+        .bind(user.initial)
+        .bind(user.color)
+        .bind(COMMUNITY_ID)
+        .bind(now - user.last_active_ago)
+        .execute(&mut *tx)
+        .await?;
+
+        sqlx::query(
+            "INSERT INTO user_identities (user_id, phone) VALUES ($1, $2) \
+             ON CONFLICT (user_id) DO NOTHING",
+        )
+        .bind(user.id)
+        .bind(user.phone)
+        .execute(&mut *tx)
+        .await?;
+    }
+
+    for work in DEMO_WORKS {
+        let published_at = work.published_ago.map(|ago| now - ago);
+        sqlx::query(
+            "INSERT INTO works (id, author_id, community_id, title, body, kind, status, \
+                                cover_color, cover_url, duration_seconds, published_at, updated_at) \
+             VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12) \
+             ON CONFLICT (id) DO NOTHING",
+        )
+        .bind(work.id)
+        .bind(work.author)
+        .bind(COMMUNITY_ID)
+        .bind(work.title)
+        .bind(work.body)
+        .bind(work.kind)
+        .bind(work.status)
+        .bind(work.cover_color)
+        .bind(work.cover_url)
+        .bind(work.duration_seconds)
+        .bind(published_at)
+        .bind(published_at.unwrap_or(now))
+        .execute(&mut *tx)
+        .await?;
+
+        sqlx::query(
+            "INSERT INTO article_stats (article_id, views, unique_views) VALUES ($1, $2, $3) \
+             ON CONFLICT (article_id) DO NOTHING",
+        )
+        .bind(work.id)
+        .bind(work.views)
+        .bind(work.unique_views)
+        .execute(&mut *tx)
+        .await?;
+    }
+
+    for (work_id, user_id) in DEMO_SAVES {
+        sqlx::query(
+            "INSERT INTO work_saves (work_id, user_id) VALUES ($1, $2) \
+             ON CONFLICT (work_id, user_id) DO NOTHING",
+        )
+        .bind(work_id)
+        .bind(user_id)
+        .execute(&mut *tx)
+        .await?;
+    }
+
+    for (work_id, user_id) in DEMO_LIKES {
+        sqlx::query(
+            "INSERT INTO work_likes (work_id, user_id) VALUES ($1, $2) \
+             ON CONFLICT (work_id, user_id) DO NOTHING",
+        )
+        .bind(work_id)
+        .bind(user_id)
+        .execute(&mut *tx)
+        .await?;
+    }
+
+    // 计数字段以明细为准，避免演示数据自相矛盾
+    sqlx::query(
+        "UPDATE article_stats s SET \
+             saved_by = (SELECT count(*) FROM work_saves w WHERE w.work_id = s.article_id), \
+             likes    = (SELECT count(*) FROM work_likes w WHERE w.work_id = s.article_id)",
+    )
+    .execute(&mut *tx)
+    .await?;
+
+    tx.commit().await
+}
