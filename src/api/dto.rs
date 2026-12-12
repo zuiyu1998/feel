@@ -143,3 +143,36 @@ pub struct Health {
     pub db: &'static str,
     pub version: &'static str,
 }
+
+/// `#/components/schemas/Comment`
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Comment {
+    pub id: String,
+    pub article_id: String,
+    pub author_id: String,
+    pub parent_id: Option<String>,
+    pub reply_to_user_id: Option<String>,
+    pub reply_to_nickname: Option<String>,
+    pub body: String,
+    #[serde(with = "ts")]
+    pub created_at: OffsetDateTime,
+    pub author: User,
+}
+
+/// `#/components/schemas/CommentThread`
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CommentThread {
+    pub comment: Comment,
+    pub replies: Vec<Comment>,
+}
+
+/// `POST /works/{id}/comments` 请求体（契约只强制 `body`）。
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AddCommentRequest {
+    pub body: String,
+    #[serde(default)]
+    pub parent_id: Option<String>,
+}

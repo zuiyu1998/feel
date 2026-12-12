@@ -6,13 +6,14 @@ use axum::extract::{FromRequest, Request, State};
 use axum::http::header::CONTENT_TYPE;
 use axum::http::{HeaderMap, HeaderValue, StatusCode};
 use axum::response::Response;
-use axum::routing::{get, post, put};
+use axum::routing::{delete, get, post, put};
 use axum::{Json, Router};
 use serde::de::DeserializeOwned;
 use sqlx::PgPool;
 use tower_http::trace::TraceLayer;
 
 use crate::auth::{self, AuthUser, MaybeUser};
+use crate::comments::handler as comments_handler;
 use crate::config::Config;
 use crate::error::ApiError;
 use crate::users;
@@ -53,7 +54,12 @@ pub fn router(state: AppState) -> Router {
         .route("/works/{id}", get(works_handler::get_work))
         .route("/works/{id}/views", post(works_handler::record_view))
         .route("/works/{id}/save", put(works_handler::toggle_save))
-        .route("/works/{id}/like", put(works_handler::toggle_like));
+        .route("/works/{id}/like", put(works_handler::toggle_like))
+        .route(
+            "/works/{id}/comments",
+            get(comments_handler::list_comments).post(comments_handler::add_comment),
+        )
+        .route("/comments/{id}", delete(comments_handler::delete_comment));
 
     Router::new()
         .route("/healthz", get(healthz))

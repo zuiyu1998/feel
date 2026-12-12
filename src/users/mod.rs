@@ -55,6 +55,22 @@ pub async fn find_by_phone(pool: &PgPool, phone: &str) -> Result<Option<UserRow>
         .await
 }
 
+/// 批量取用户，供评论等列表接口一次取作者，避免 N+1。
+pub async fn find_many(
+    pool: &PgPool,
+    ids: &[String],
+) -> Result<std::collections::HashMap<String, UserRow>, sqlx::Error> {
+    if ids.is_empty() {
+        return Ok(std::collections::HashMap::new());
+    }
+    let sql = format!("SELECT {COLUMNS} FROM users WHERE id = ANY($1)");
+    let rows = sqlx::query_as::<_, UserRow>(&sql)
+        .bind(ids)
+        .fetch_all(pool)
+        .await?;
+    Ok(rows.into_iter().map(|row| (row.id.clone(), row)).collect())
+}
+
 /// 登录：手机号已存在则返回用户，否则自动建号（A-01）。
 ///
 /// 并发安全：昵称冲突时换后缀重试；手机号被并发建出时直接复用。

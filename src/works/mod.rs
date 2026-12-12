@@ -116,6 +116,14 @@ pub async fn find_work(pool: &PgPool, id: &str) -> Result<Option<WorkRow>, sqlx:
         .await
 }
 
+/// 统计、评论等写入只作用于已发布作品：草稿对他人的操作按不存在处理。
+pub async fn require_published(pool: &PgPool, id: &str) -> Result<(), crate::error::ApiError> {
+    match find_work(pool, id).await? {
+        Some(work) if work.status == WorkStatus::Published => Ok(()),
+        _ => Err(crate::error::ApiError::NotFound),
+    }
+}
+
 /// 作品详情：草稿仅作者本人可见（A-03），其他人按不存在处理。
 pub async fn work_view(
     pool: &PgPool,

@@ -4,7 +4,7 @@ Feel 社区服务端（Rust）。接口以 [docs/feel-contracts](docs/feel-contr
 
 ## 当前进度
 
-M1 骨架 + M2 作品与统计已完成。里程碑见设计文档 §11。
+M1 骨架 + M2 作品与统计 + M3 评论已完成。里程碑见设计文档 §11。
 
 | 端点 | 说明 |
 | --- | --- |
@@ -20,6 +20,9 @@ M1 骨架 + M2 作品与统计已完成。里程碑见设计文档 §11。
 | `PUT /api/v1/works/{id}/save` | 收藏幂等切换（需登录） |
 | `PUT /api/v1/works/{id}/like` | 点赞幂等切换，游客 401 `like_requires_login` |
 | `GET /api/v1/me/works` | 我的已发布作品（需登录） |
+| `GET /api/v1/works/{id}/comments` | 评论：一级倒序 + 回复正序，游客可读 |
+| `POST /api/v1/works/{id}/comments` | 发表评论 / 回复（1–200 字；回复的回复归一到一级评论） |
+| `DELETE /api/v1/comments/{id}` | 删除自己的评论；一级评论级联删除回复 |
 
 ## 环境要求
 
@@ -106,7 +109,7 @@ cargo test
 
 未设置 `TEST_DATABASE_URL` 时集成测试打印提示并跳过。
 
-当前：16 个单元测试 + 21 个集成测试（`tests/m1.rs`、`tests/m2.rs`），`cargo clippy --all-targets` 无告警。
+当前：18 个单元测试 + 29 个集成测试（`tests/m1.rs`、`m2.rs`、`m3.rs`），`cargo clippy --all-targets` 无告警。
 
 ## 目录
 
@@ -121,11 +124,14 @@ src/
 ├── users/         # 用户读取、登录自动建号（A-01）
 ├── works/         # 作品列表/详情、UV、收藏、点赞
 │   └── handler.rs # 作品相关 HTTP handler
+├── comments/      # 两级评论、删除级联、计数回填
+│   └── handler.rs # 评论相关 HTTP handler
 └── api/           # 路由、DTO、时间序列化、错误体中间件
 migrations/        # 0001_init.sql：完整数据模型
 tests/common/      # 测试共用工具（建库、清库、HTTP 调用）
 tests/m1.rs        # 会话 / 登录 / 登出
 tests/m2.rs        # 社区列表 / 推荐 / 详情 / UV / 收藏 / 点赞
+tests/m3.rs        # 评论：排序 / 归一化 / 校验 / 级联删除 / 计数
 Dockerfile         # 多阶段构建（依赖层缓存、非 root、健康检查）
 compose.yaml       # app + postgres 一键部署
 ```

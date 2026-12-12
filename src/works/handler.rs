@@ -7,7 +7,7 @@ use crate::api::AppState;
 use crate::api::dto::{CommunityMember, LikeState, SaveState, ViewCounted, Work, WorkView};
 use crate::auth::{AuthUser, MaybeUser};
 use crate::error::ApiError;
-use crate::works::{self, WorkStatus};
+use crate::works;
 
 /// `GET /community/members`：游客可读，登录后不含自己。
 pub async fn community_members(
@@ -63,7 +63,7 @@ pub async fn record_view(
     Path(id): Path<String>,
     MaybeUser(user): MaybeUser,
 ) -> Result<Json<ViewCounted>, ApiError> {
-    require_published(&state, &id).await?;
+    works::require_published(&state.pool, &id).await?;
     let viewer = user.as_ref().map(|user| user.id.as_str());
     let counted = works::record_view(&state.pool, &id, viewer).await?;
     Ok(Json(ViewCounted { counted }))
@@ -75,7 +75,7 @@ pub async fn toggle_save(
     Path(id): Path<String>,
     AuthUser(user): AuthUser,
 ) -> Result<Json<SaveState>, ApiError> {
-    require_published(&state, &id).await?;
+    works::require_published(&state.pool, &id).await?;
     let saved = works::toggle_save(&state.pool, &id, &user.id).await?;
     Ok(Json(SaveState { saved }))
 }
@@ -89,18 +89,7 @@ pub async fn toggle_like(
     let Some(user) = user else {
         return Err(ApiError::LikeRequiresLogin);
     };
-    require_published(&state, &id).await?;
+    works::require_published(&state.pool, &id).await?;
     let liked = works::toggle_like(&state.pool, &id, &user.id).await?;
     Ok(Json(LikeState { liked }))
-}
-
-/// 统计类只作用于已发布作品：草稿对他人的写入也按不存在处理。
-async fn require_published(state: &AppState, id: &str) -> Result<(), ApiError> {
-    let Some(work) = works::find_work(&state.pool, id).await? else {
-        return Err(ApiError::NotFound);
-    };
-    if work.status != WorkStatus::Published {
-        return Err(ApiError::NotFound);
-    }
-    Ok(())
 }

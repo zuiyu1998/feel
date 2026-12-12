@@ -20,6 +20,10 @@ pub enum ApiError {
     /// 契约特例：游客点赞返回 `like_requires_login`（authorization.md §3）。
     #[error("like_requires_login")]
     LikeRequiresLogin,
+    #[error("comment_empty")]
+    CommentEmpty,
+    #[error("comment_too_long")]
+    CommentTooLong,
     /// 请求体无法解析等通用 400。
     #[error("invalid_request")]
     InvalidRequest,
@@ -41,6 +45,8 @@ impl ApiError {
         match self {
             ApiError::Unauthorized => "unauthorized",
             ApiError::LikeRequiresLogin => "like_requires_login",
+            ApiError::CommentEmpty => "comment_empty",
+            ApiError::CommentTooLong => "comment_too_long",
             ApiError::InvalidPhone => "invalid_phone",
             ApiError::InvalidCode => "invalid_code",
             ApiError::NotFound => "not_found",
@@ -58,6 +64,8 @@ impl ApiError {
             ApiError::InvalidPhone
             | ApiError::InvalidCode
             | ApiError::InvalidRequest
+            | ApiError::CommentEmpty
+            | ApiError::CommentTooLong
             | ApiError::Json(_) => StatusCode::BAD_REQUEST,
             ApiError::Db(_) => StatusCode::INTERNAL_SERVER_ERROR,
         }
@@ -67,6 +75,8 @@ impl ApiError {
         match self {
             ApiError::Unauthorized => "请先登录",
             ApiError::LikeRequiresLogin => "请先登录后再点赞",
+            ApiError::CommentEmpty => "评论内容不能为空",
+            ApiError::CommentTooLong => "评论最多 200 字",
             ApiError::InvalidPhone => "手机号格式不正确",
             ApiError::InvalidCode => "验证码不正确",
             ApiError::NotFound => "资源不存在",
@@ -105,6 +115,9 @@ mod tests {
             StatusCode::UNAUTHORIZED
         );
         assert_eq!(ApiError::LikeRequiresLogin.code(), "like_requires_login");
+        assert_eq!(ApiError::CommentEmpty.code(), "comment_empty");
+        assert_eq!(ApiError::CommentTooLong.code(), "comment_too_long");
+        assert_eq!(ApiError::CommentTooLong.status(), StatusCode::BAD_REQUEST);
         assert_eq!(ApiError::Forbidden.status(), StatusCode::FORBIDDEN);
         assert_eq!(ApiError::NotFound.status(), StatusCode::NOT_FOUND);
         assert_eq!(ApiError::InvalidRequest.code(), "invalid_request");

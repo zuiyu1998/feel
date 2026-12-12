@@ -175,6 +175,61 @@ const DEMO_LIKES: &[(&str, &str)] = &[
     ("a3", "u1"),
 ];
 
+struct DemoComment {
+    id: &'static str,
+    work: &'static str,
+    author: &'static str,
+    parent: Option<&'static str>,
+    reply_to_user: Option<&'static str>,
+    reply_to_nickname: Option<&'static str>,
+    body: &'static str,
+    ago: Duration,
+}
+
+/// 演示评论：a1 上有两条一级评论，其中 c1 带两条回复（含「回复 @林间」）。
+const DEMO_COMMENTS: &[DemoComment] = &[
+    DemoComment {
+        id: "c1",
+        work: "a1",
+        author: "u2",
+        parent: None,
+        reply_to_user: None,
+        reply_to_nickname: None,
+        body: "这篇看得我也想去河边走走。",
+        ago: Duration::hours(5),
+    },
+    DemoComment {
+        id: "c2",
+        work: "a1",
+        author: "u3",
+        parent: None,
+        reply_to_user: None,
+        reply_to_nickname: None,
+        body: "第三卷的光线很妙，学到了。",
+        ago: Duration::hours(3),
+    },
+    DemoComment {
+        id: "c3",
+        work: "a1",
+        author: "u1",
+        parent: Some("c1"),
+        reply_to_user: None,
+        reply_to_nickname: None,
+        body: "下次一起去，我带相机。",
+        ago: Duration::hours(4),
+    },
+    DemoComment {
+        id: "c4",
+        work: "a1",
+        author: "u2",
+        parent: Some("c1"),
+        reply_to_user: Some("u1"),
+        reply_to_nickname: Some("林间"),
+        body: "好啊，等天暖一点。",
+        ago: Duration::hours(2),
+    },
+];
+
 /// 清空业务数据（保留表结构与迁移记录），供 `feel seed` 与测试使用。
 pub async fn reset(pool: &PgPool) -> Result<(), sqlx::Error> {
     sqlx::query("TRUNCATE users CASCADE").execute(pool).await?;
@@ -287,6 +342,37 @@ pub async fn demo_dataset(pool: &PgPool) -> Result<(), sqlx::Error> {
         "UPDATE article_stats s SET \
              saved_by = (SELECT count(*) FROM work_saves w WHERE w.work_id = s.article_id), \
              likes    = (SELECT count(*) FROM work_likes w WHERE w.work_id = s.article_id)",
+    )
+    .execute(&mut *tx)
+    .await?;
+
+    for comment in DEMO_COMMENTS {
+        sqlx::query(
+            "INSERT INTO comments (id, work_id, author_id, parent_id, reply_to_user_id, \
+                                   reply_to_nickname, body, created_at) \
+             VALUES ($1, $2, $3, $4, $5, $6, $7, $8) ON CONFLICT (id) DO NOTHING",
+        )
+        .bind(comment.id)
+        .bind(comment.work)
+        .bind(comment.author)
+        .bind(comment.parent)
+        .bind(comment.reply_to_user)
+        .bind(comment.reply_to_nickname)
+        .bind(comment.body)
+        .bind(now - comment.ago)
+        .execute(&mut *tx)
+        .await?;
+    }
+
+    // 评论计数同样按明细回填
+    sqlx::query(
+        "UPDATE users u SET \
+             comment_count = (SELECT count(*)::integer FROM comments c WHERE c.author_id = u.id), \
+             replies_received = ( \
+                 SELECT count(*)::integer FROM comments r \
+                 JOIN comments root ON r.parent_id = root.id \
+                 WHERE root.author_id = u.id \
+             )",
     )
     .execute(&mut *tx)
     .await?;
