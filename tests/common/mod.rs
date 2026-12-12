@@ -45,6 +45,7 @@ pub async fn setup(with_seed: bool) -> Option<(PgPool, Router)> {
         token_ttl_days: 30,
         enable_scheduler: false,
         badge_dispatch_at: (3, 0),
+        rate_limit_per_minute: 0,
     };
     let app = router(AppState::new(config, pool.clone()));
     Some((pool, app))

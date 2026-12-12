@@ -16,6 +16,8 @@ pub struct Config {
     pub enable_scheduler: bool,
     /// T+1 派发时刻（UTC，时, 分）。
     pub badge_dispatch_at: (u8, u8),
+    /// 每分钟每 token/IP 的请求上限；0 表示关闭限流。
+    pub rate_limit_per_minute: u32,
 }
 
 #[derive(Debug, thiserror::Error)]
@@ -88,6 +90,14 @@ impl Config {
             None => (3, 0),
         };
 
+        let rate_limit_per_minute = match get("RATE_LIMIT_PER_MINUTE") {
+            Some(value) => value.parse().map_err(|_| ConfigError::Invalid {
+                name: "RATE_LIMIT_PER_MINUTE",
+                value,
+            })?,
+            None => 120,
+        };
+
         Ok(Self {
             database_url,
             bind_addr,
@@ -96,6 +106,7 @@ impl Config {
             token_ttl_days,
             enable_scheduler,
             badge_dispatch_at,
+            rate_limit_per_minute,
         })
     }
 }
@@ -138,6 +149,21 @@ mod tests {
         assert_eq!(config.token_ttl_days, 30);
         assert!(config.enable_scheduler);
         assert_eq!(config.badge_dispatch_at, (3, 0));
+        assert_eq!(config.rate_limit_per_minute, 120);
+    }
+
+    #[test]
+    fn parses_rate_limit() {
+        let config = cfg(&[("DATABASE_URL", "x"), ("RATE_LIMIT_PER_MINUTE", "0")]).unwrap();
+        assert_eq!(config.rate_limit_per_minute, 0);
+
+        assert!(matches!(
+            cfg(&[("DATABASE_URL", "x"), ("RATE_LIMIT_PER_MINUTE", "many")]),
+            Err(ConfigError::Invalid {
+                name: "RATE_LIMIT_PER_MINUTE",
+                ..
+            })
+        ));
     }
 
     #[test]

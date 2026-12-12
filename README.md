@@ -16,6 +16,9 @@ M1–M6 全部完成：契约的 23 个路径 / 25 个操作已全部实现。�
 | `GET /api/v1/community/works` | 社区代表作，已发布按发布时间倒序 |
 | `GET /api/v1/community/works/recommended` | 推荐，热度 = 去重阅读 + 收藏 × 5，最多 20 |
 | `GET /api/v1/works/{id}` | 作品详情：作者、统计、我的收藏/点赞态；草稿仅作者可见 |
+| `POST /api/v1/works` | 创建草稿（标题 1–100 字、正文 ≤20000 字、视频需时长） |
+| `PATCH /api/v1/works/{id}` | 编辑自己的草稿；已发布返回 409 `work_locked` |
+| `POST /api/v1/works/{id}/publish` | 发布草稿；重复发布 409 `already_published` |
 | `POST /api/v1/works/{id}/views` | 记录阅读：总阅读 +1，UV 同账号同天只计一次 |
 | `PUT /api/v1/works/{id}/save` | 收藏幂等切换（需登录） |
 | `PUT /api/v1/works/{id}/like` | 点赞幂等切换，游客 401 `like_requires_login` |
@@ -52,6 +55,7 @@ M1–M6 全部完成：契约的 23 个路径 / 25 个操作已全部实现。�
 | `TOKEN_TTL_DAYS` | | `30` | 会话 token 有效期 |
 | `ENABLE_SCHEDULER` | | `true` | 是否启用进程内 T+1 派发任务 |
 | `BADGE_DISPATCH_AT` | | `03:00` | T+1 派发时刻（UTC，`HH:MM`） |
+| `RATE_LIMIT_PER_MINUTE` | | `120` | 每 token/IP 每分钟请求上限；`0` 关闭限流 |
 | `ENABLE_DEV_API` | | `false` | `/dev/*` 演示接口开关（M6 接入） |
 | `RUST_LOG` | | `info,feel=debug` | 日志级别 |
 
@@ -124,7 +128,7 @@ cargo test
 
 未设置 `TEST_DATABASE_URL` 时集成测试打印提示并跳过。
 
-当前：25 个单元测试 + 56 个集成测试（`tests/m1.rs`~`m6.rs`），`cargo clippy --all-targets` 无告警。
+当前：29 个单元测试 + 62 个集成测试（`tests/m1.rs`~`m6.rs`、`tests/publish.rs`），`cargo clippy --all-targets` 无告警。
 
 ## 契约测试（schemathesis）
 
@@ -132,10 +136,12 @@ cargo test
 
 ```sh
 cargo run -- seed
-ENABLE_DEV_API=true ENABLE_SCHEDULER=false BIND_ADDR=127.0.0.1:8080 cargo run
+ENABLE_DEV_API=true ENABLE_SCHEDULER=false RATE_LIMIT_PER_MINUTE=0 BIND_ADDR=127.0.0.1:8080 cargo run
 
 bash scripts/contract-test.sh        # Windows: .\scripts\contract-test.ps1
 ```
+
+契约测试必须关掉限流（`RATE_LIMIT_PER_MINUTE=0`），否则几百个用例会触发 429。
 
 覆盖全部 23 个路径：用生成的测试数据请求真实服务，校验状态码、响应 schema 与文档一致性。
 实测多组随机种子均 0 失败；`-w 1` 是必须的（并发会与 `/dev/reset` 互相干扰）。
@@ -176,6 +182,7 @@ tests/m3.rs        # 评论：排序 / 归一化 / 校验 / 级联删除 / 计�
 tests/m4.rs        # 我的主页 / 资料编辑 / 第一印象 / 反馈与连接
 tests/m5.rs        # 徽章详情 / 我的徽章 / T+1 派发幂等与快照
 tests/m6.rs        # 动态流（相关人 / 排序 / 上限）与 dev 接口
+tests/publish.rs   # 发布链路（创建草稿 / 编辑 / 发布 / 限流）
 Dockerfile         # 多阶段构建（依赖层缓存、非 root、健康检查）
 compose.yaml       # app + postgres 一键部署
 scripts/           # 契约测试入口（sh / ps1）

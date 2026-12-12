@@ -7,6 +7,7 @@ use sqlx::{FromRow, PgPool};
 use time::OffsetDateTime;
 
 use crate::api::dto::{ArticleStats, CommunityMember, Work, WorkView};
+use crate::error::ApiError;
 use crate::users::{self, UserRow};
 
 pub mod handler;
@@ -19,8 +20,13 @@ pub const RECOMMENDED_LIMIT: i64 = 20;
 pub const MEMBERS_LIMIT: i64 = 50;
 /// 我的作品上限。
 pub const MY_WORKS_LIMIT: i64 = 100;
+/// 发布链路校验上限（契约 v1.2）。
+pub const TITLE_MAX_CHARS: usize = 100;
+pub const BODY_MAX_CHARS: usize = 20_000;
+pub const COVER_COLOR_MAX_CHARS: usize = 32;
+pub const COVER_URL_MAX_CHARS: usize = 2048;
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, sqlx::Type)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize, sqlx::Type)]
 #[serde(rename_all = "lowercase")]
 #[sqlx(type_name = "work_kind", rename_all = "lowercase")]
 pub enum WorkKind {
@@ -395,6 +401,192 @@ pub async fn toggle_like(pool: &PgPool, work_id: &str, user_id: &str) -> Result<
 
     tx.commit().await?;
     Ok(liked)
+}
+
+/// 创建草稿的输入（契约 v1.2 `POST /works`）。
+#[derive(Debug, Clone)]
+pub struct DraftInput {
+    pub title: String,
+    pub body: String,
+    pub kind: WorkKind,
+    pub cover_color: String,
+    pub cover_url: Option<String>,
+    pub duration_seconds: Option<i32>,
+}
+
+/// 编辑草稿的补丁（`None` 表示保持原值）。
+#[derive(Debug, Clone, Default)]
+pub struct DraftPatch {
+    pub title: Option<String>,
+    pub body: Option<String>,
+    pub cover_color: Option<String>,
+    pub cover_url: Option<String>,
+    pub duration_seconds: Option<i32>,
+}
+
+/// 创建草稿：状态 `draft`，同时初始化统计行。
+pub async fn create_draft(
+    pool: &PgPool,
+    author_id: &str,
+    input: DraftInput,
+) -> Result<WorkRow, ApiError> {
+    let title = validate_title(&input.title)?;
+    let body = validate_body(&input.body)?;
+    let cover_color = validate_cover_color(&input.cover_color)?;
+    let cover_url = validate_cover_url(input.cover_url.as_deref())?;
+    let duration = validate_duration(input.kind, input.duration_seconds)?;
+
+    let id = format!("w_{}", uuid::Uuid::new_v4().simple());
+    let mut tx = pool.begin().await?;
+    sqlx::query(
+        "INSERT INTO works (id, author_id, community_id, title, body, kind, status, \
+                            cover_color, cover_url, duration_seconds, updated_at) \
+         VALUES ($1, $2, $3, $4, $5, $6, 'draft', $7, $8, $9, now())",
+    )
+    .bind(&id)
+    .bind(author_id)
+    .bind(users::DEFAULT_COMMUNITY_ID)
+    .bind(&title)
+    .bind(&body)
+    .bind(input.kind)
+    .bind(&cover_color)
+    .bind(&cover_url)
+    .bind(duration)
+    .execute(&mut *tx)
+    .await?;
+    sqlx::query("INSERT INTO article_stats (article_id) VALUES ($1)")
+        .bind(&id)
+        .execute(&mut *tx)
+        .await?;
+    tx.commit().await?;
+
+    find_work(pool, &id).await?.ok_or(ApiError::NotFound)
+}
+
+/// 编辑自己的草稿；已发布返回 `409 work_locked`，他人的草稿按不存在处理。
+pub async fn update_draft(
+    pool: &PgPool,
+    work_id: &str,
+    user_id: &str,
+    patch: DraftPatch,
+) -> Result<WorkRow, ApiError> {
+    let work = find_work(pool, work_id).await?.ok_or(ApiError::NotFound)?;
+    if work.author_id != user_id {
+        return Err(ApiError::NotFound);
+    }
+    if work.status != WorkStatus::Draft {
+        return Err(ApiError::WorkLocked);
+    }
+
+    let title = validate_title(patch.title.as_deref().unwrap_or(&work.title))?;
+    let body = validate_body(patch.body.as_deref().unwrap_or(&work.body))?;
+    let cover_color =
+        validate_cover_color(patch.cover_color.as_deref().unwrap_or(&work.cover_color))?;
+    let cover_url = validate_cover_url(patch.cover_url.as_deref().or(work.cover_url.as_deref()))?;
+    let duration = validate_duration(work.kind, patch.duration_seconds.or(work.duration_seconds))?;
+
+    sqlx::query(
+        "UPDATE works SET title = $2, body = $3, cover_color = $4, cover_url = $5, \
+                          duration_seconds = $6, updated_at = now() \
+         WHERE id = $1",
+    )
+    .bind(work_id)
+    .bind(&title)
+    .bind(&body)
+    .bind(&cover_color)
+    .bind(&cover_url)
+    .bind(duration)
+    .execute(pool)
+    .await?;
+
+    find_work(pool, work_id).await?.ok_or(ApiError::NotFound)
+}
+
+/// 发布自己的草稿；重复发布返回 `409 already_published`。
+pub async fn publish(pool: &PgPool, work_id: &str, user_id: &str) -> Result<WorkRow, ApiError> {
+    let work = find_work(pool, work_id).await?.ok_or(ApiError::NotFound)?;
+    if work.author_id != user_id {
+        return Err(ApiError::NotFound);
+    }
+    if work.status == WorkStatus::Published {
+        return Err(ApiError::AlreadyPublished);
+    }
+
+    sqlx::query(
+        "UPDATE works SET status = 'published', published_at = now(), updated_at = now() \
+         WHERE id = $1",
+    )
+    .bind(work_id)
+    .execute(pool)
+    .await?;
+
+    find_work(pool, work_id).await?.ok_or(ApiError::NotFound)
+}
+
+fn validate_title(value: &str) -> Result<String, ApiError> {
+    let value = value.trim();
+    if !(1..=TITLE_MAX_CHARS).contains(&value.chars().count()) {
+        return Err(ApiError::Invalid("标题需 1–100 个字符"));
+    }
+    if value.chars().any(char::is_control) {
+        return Err(ApiError::Invalid("标题包含非法字符"));
+    }
+    Ok(value.to_owned())
+}
+
+fn validate_body(value: &str) -> Result<String, ApiError> {
+    let value = value.trim_end();
+    if value.chars().count() > BODY_MAX_CHARS {
+        return Err(ApiError::Invalid("正文最多 20000 字"));
+    }
+    if value
+        .chars()
+        .any(|c| c.is_control() && !matches!(c, '\n' | '\r' | '\t'))
+    {
+        return Err(ApiError::Invalid("正文包含非法字符"));
+    }
+    Ok(value.to_owned())
+}
+
+fn validate_cover_color(value: &str) -> Result<String, ApiError> {
+    let value = value.trim();
+    if value.is_empty()
+        || value.chars().count() > COVER_COLOR_MAX_CHARS
+        || value.chars().any(char::is_control)
+    {
+        return Err(ApiError::Invalid("封面颜色不合法"));
+    }
+    Ok(value.to_owned())
+}
+
+fn validate_cover_url(value: Option<&str>) -> Result<Option<String>, ApiError> {
+    let Some(url) = value else {
+        return Ok(None);
+    };
+    let url = url.trim();
+    if url.is_empty() {
+        return Ok(None);
+    }
+    let valid = url.chars().count() <= COVER_URL_MAX_CHARS
+        && !url.chars().any(char::is_control)
+        && (url.starts_with("http://") || url.starts_with("https://"));
+    if !valid {
+        return Err(ApiError::Invalid("封面地址必须是 http(s) 链接"));
+    }
+    Ok(Some(url.to_owned()))
+}
+
+fn validate_duration(kind: WorkKind, duration: Option<i32>) -> Result<Option<i32>, ApiError> {
+    match kind {
+        WorkKind::Video => match duration {
+            Some(seconds) if seconds > 0 => Ok(Some(seconds)),
+            _ => Err(ApiError::Invalid("视频作品需要提供 durationSeconds")),
+        },
+        WorkKind::Article => match duration {
+            None => Ok(None),
+            Some(_) => Err(ApiError::Invalid("图文作品不接受 durationSeconds")),
+        },
+    }
 }
 
 #[cfg(test)]

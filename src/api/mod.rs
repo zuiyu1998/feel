@@ -1,11 +1,13 @@
 //! HTTP 层：路由、状态、M1 的会话与登录登出端点。
 
+use std::net::SocketAddr;
 use std::sync::Arc;
 
-use axum::extract::{FromRequest, FromRequestParts, Path, Request, State};
-use axum::http::header::CONTENT_TYPE;
+use axum::extract::{ConnectInfo, FromRequest, FromRequestParts, Path, Request, State};
+use axum::http::header::{AUTHORIZATION, CONTENT_TYPE};
 use axum::http::request::Parts;
 use axum::http::{HeaderMap, HeaderValue, StatusCode};
+use axum::middleware::Next;
 use axum::response::{IntoResponse, Response};
 use axum::routing::{delete, get, post, put};
 use axum::{Json, Router};
@@ -25,6 +27,7 @@ use crate::users::handler as users_handler;
 use crate::works::handler as works_handler;
 
 pub mod dto;
+pub mod rate_limit;
 pub mod ts;
 
 pub use dto::{Health, LoginRequest, Session};
@@ -67,7 +70,12 @@ pub fn router(state: AppState) -> Router {
             "/community/works/recommended",
             get(works_handler::recommended_works),
         )
-        .route("/works/{id}", get(works_handler::get_work))
+        .route("/works", post(works_handler::create_work))
+        .route(
+            "/works/{id}",
+            get(works_handler::get_work).patch(works_handler::update_work),
+        )
+        .route("/works/{id}/publish", post(works_handler::publish_work))
         .route("/works/{id}/views", post(works_handler::record_view))
         .route("/works/{id}/save", put(works_handler::toggle_save))
         .route("/works/{id}/like", put(works_handler::toggle_like))
@@ -86,17 +94,69 @@ pub fn router(state: AppState) -> Router {
         api
     };
 
+    let limiter = rate_limit::RateLimiter::new(state.config.rate_limit_per_minute);
+    let limiter_for_layer = limiter.clone();
+
     Router::new()
         .route("/healthz", get(healthz))
         .nest("/api/v1", api)
         .layer(axum::middleware::map_response(with_json_charset))
         .layer(axum::middleware::from_fn(buffer_request_body))
+        .layer(axum::middleware::from_fn(move |request, next| {
+            let limiter = limiter_for_layer.clone();
+            async move { rate_limit_request(limiter, request, next).await }
+        }))
         .layer(TraceLayer::new_for_http())
         .with_state(state)
 }
 
 /// 请求体上限（与 axum 默认 JSON 限制一致）。
 const BODY_LIMIT_BYTES: usize = 2 * 1024 * 1024;
+
+/// 按 token（优先）或来源 IP 做固定窗口限流；`/healthz` 不限。
+async fn rate_limit_request(
+    limiter: Arc<rate_limit::RateLimiter>,
+    request: Request,
+    next: Next,
+) -> Response {
+    if request.uri().path() == "/healthz" {
+        return next.run(request).await;
+    }
+
+    let key = rate_limit_key(&request);
+    if limiter.check(&key) {
+        return next.run(request).await;
+    }
+
+    (
+        StatusCode::TOO_MANY_REQUESTS,
+        [(axum::http::header::RETRY_AFTER, "60")],
+        Json(serde_json::json!({
+            "code": "rate_limited",
+            "message": "请求过于频繁",
+        })),
+    )
+        .into_response()
+}
+
+fn rate_limit_key(request: &Request) -> String {
+    if let Some(value) = request
+        .headers()
+        .get(AUTHORIZATION)
+        .and_then(|value| value.to_str().ok())
+    {
+        let token = value
+            .strip_prefix("Bearer ")
+            .or_else(|| value.strip_prefix("bearer "))
+            .unwrap_or(value);
+        let hash = auth::hash_token(token);
+        return format!("token:{:02x}{:02x}", hash[0], hash[1]);
+    }
+    if let Some(ConnectInfo(addr)) = request.extensions().get::<ConnectInfo<SocketAddr>>() {
+        return format!("ip:{}", addr.ip());
+    }
+    "local".to_owned()
+}
 
 /// 先把请求体完整读入内存，再交给后续提取器。
 ///

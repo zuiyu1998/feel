@@ -343,6 +343,9 @@ HTTP 方法 / 路径 → 模块 → 权限（guest 可读 / member 才能写）�
 | `GET /community/works` | community | guest | 已发布，`published_at DESC` |
 | `GET /community/works/recommended` | community | guest | 热度 = `unique_views + saved_by*5`，同分 `published_at DESC`，`LIMIT 20` |
 | `GET /works/{id}` | works | guest | 作品 + 作者 + 统计 + 当前用户 `saved/liked` + 社区名；草稿仅作者可见（A-03） |
+| `POST /works` | works | member | 创建草稿：标题 1–100、正文 ≤20000、视频需 `durationSeconds`（v1.2） |
+| `PATCH /works/{id}` | works | member | 编辑自己的草稿；已发布 `409 work_locked`；他人 404（v1.2） |
+| `POST /works/{id}/publish` | works | member | 发布草稿：置 `published` + `publishedAt`；重复发布 `409 already_published`（v1.2） |
 | `POST /works/{id}/views` | works | guest（G-03） | 计 `views`，UV 首日计 `unique_views`，返回 `{counted}` |
 | `PUT /works/{id}/save` | works | member | 幂等切换，事务内维护 `saved_by` |
 | `PUT /works/{id}/like` | works | member | 幂等切换，维护 `likes`；游客 401 `like_requires_login` |
@@ -473,6 +476,7 @@ COMMIT;
 - 读取：`excerpt` = `body` 前 60 字符（换行折叠为空格）；作品事件 join 最新统计；徽章事件 join rule + 证据作品标题。作品在 v1 无删除接口，事件不会出现悬挂引用。
 - 只含相关人，不含自己；30 条上限，无分页。
 
+
 ### 5.9 资料编辑
 
 ```
@@ -490,6 +494,21 @@ PATCH /me { nickname, avatarColor }
 
 先查重名得到 409，再查锁定得到 409；并发改名靠唯一索引兜底，把唯一冲突映射为 `nickname_taken`。`initial` 在昵称变更时同步重算。
 
+### 5.10 作品发布（契约 v1.2）
+
+v1.0/v1.1 只有作品读取，内容靠种子导入；v1.2 补上发布链路：
+
+```
+POST /works               → 创建 draft（同时建 article_stats 行，统计从 0 开始）
+PATCH /works/{id}         → 仅自己的 draft；已发布 409 work_locked；他人 404
+POST /works/{id}/publish  → draft → published，写 published_at；重复发布 409 already_published
+```
+
+- 校验：标题 trim 后 1–100 字、无控制字符；正文 ≤20000 字（允许换行/制表符）；
+  `coverColor` 1–32 字；`coverUrl` 可空，否则必须是 http(s) 且 ≤2048；
+  `kind=video` 必须给正整数 `durationSeconds`，`kind=article` 不接受。
+- 发布后自动进入社区列表 / 推荐 / 作者的作品列表；动态从 `works.published_at` 派生，无需额外写入。
+- 发布后不可编辑（v1.2 只开放草稿编辑）；删除/下架未在 v1.2 定义。
 ## 6. 一致性与并发
 
 | 场景 | 处理 |
@@ -519,9 +538,11 @@ PATCH /me { nickname, avatarColor }
 | `ENABLE_DEV_API` | `true`（开发）/ `false`（生产） | 是否挂载 `/dev/*` |
 | `ENABLE_SCHEDULER` | `true` | 关闭后只跑 HTTP（多副本时仅一个副本开） |
 | `BADGE_DISPATCH_AT` | `03:00` | T+1 派发时刻（UTC） |
-| `SMS_MODE` | `mock` | v1 固定 `123456`，v1.1 切真实短信 |
-| `UV_DAY_TZ` | `UTC` | UV 日界时区（G-12 待定） |
+| `SMS_MOCK_CODE` | `123456` | v1 固定验证码，v1.1 接真实短信 |
+| `TOKEN_TTL_DAYS` | `30` | 会话 token 有效期（天） |
 | `RUST_LOG` | `info,feel=debug` | 日志级别 |
+
+UV 的「天」当前固定 UTC（`UV_DAY_TZ` 未实现，见 G-12），与 T+1 派发时刻口径一致。
 
 - 迁移：`migrations/` 顺序执行，启动时校验 `_sqlx_migrations` 一致，缺迁移直接失败退出。
 - 种子：`/dev/reset` 与集成测试共用 `seed.rs`，包含单社区、若干用户、图文/视频作品、规则集。
@@ -531,6 +552,7 @@ PATCH /me { nickname, avatarColor }
 ## 9. 开发演示接口
 
 - 编译特性 `dev-api` + 运行开关 `ENABLE_DEV_API` 双重控制；生产构建不编译该模块（`#[cfg(feature = "dev-api")]`），而非仅路由层隐藏（G-09）。
+- 四个接口都要求登录（契约 v1.2）：误开开关时，未登录请求也拿不到清库能力；生产仍应保持 `ENABLE_DEV_API=false`。
 - `advance-day` 与定时任务走同一 `dispatch_badges()`，保证演示即真实逻辑。
 - `simulate-reads` 只加 `unique_views`（不写 `work_view_days`），仅用于演示排序效果。
 - `reset` 需在非生产环境执行；`switch-user` 签发目标用户 token，便于前端联调。
@@ -571,12 +593,12 @@ PATCH /me { nickname, avatarColor }
 
 ## 12. 契约缺口与待决问题
 
-实现过程中发现的、需要契约 owner 确认的问题。先按下方默认值实现，确认后回写 `feel-contracts`（§4 流程）。
+实现过程中发现的、需要契约 owner 确认的问题。先按下方默认值实现，确认后回写 `feel-contracts`（§4 流程）。`v1.1` 已解决 G-01 / G-02 / G-14（子模块 `1188254`），`v1.2` 补了发布链路、限流声明与 `/dev/*` 鉴权（子模块 `541747e`），其余仍按「默认实现」运行。
 
 | 编号 | 问题 | 影响 | 默认实现 |
 | --- | --- | --- | --- |
-| G-01 | 根级 `security: bearerAuth` 对全部操作生效，仅 `/session`、`/auth/login` 覆盖为公开，与「游客可读」矛盾 | 按契约语义，所有读接口都需鉴权 | 读接口按业务规则开放，契约侧给 GET 补 `security: []` |
-| G-02 | `/works/{id}/save`、`POST /works/{id}/comments`、`DELETE /comments/{id}`、`PATCH /me`、`POST /users/{id}/reactions`、`POST /auth/logout` 未声明 401/403 | 契约测试无法校验未登录与越权行为 | 按错误码表返回 401/403，推动契约补声明 |
+| G-01 ✅v1.1 | 根级 `security: bearerAuth` 对全部操作生效，仅 `/session`、`/auth/login` 覆盖为公开，与「游客可读」矛盾 | 按契约语义，所有读接口都需鉴权 | 读接口按业务规则开放；v1.1 已给公开 GET 补 `security: []` |
+| G-02 ✅v1.1 | 写接口未声明 401/403/404 | 契约测试无法校验未登录与越权行为 | 按错误码表返回；v1.1 已补 401 / 400 / 404 声明 |
 | G-03 | `POST /works/{id}/views` 未说明是否需登录 | 游客阅读是否计 UV、是否报 401 不明确 | 允许游客，UV 只对已登录账号去重（A-04） |
 | G-04 | `CommunityArticle` schema 定义但无端点引用，社区列表返回 `Work[]` 且不含统计 | 社区卡片拿不到阅读/收藏数 | 按 `Work[]` 返回，契约 v1.1 决定是否合并 |
 | G-05 | `Work.body` 为必填，列表接口返回全文 | 列表响应体积随正文增长，推荐 20 条时明显 | 按契约返回全文，建议 v1.1 引入 `WorkSummary` |
@@ -588,7 +610,8 @@ PATCH /me { nickname, avatarColor }
 | G-11 | D-01 要求「停留 ≥ 10s 才计阅读」，但 `POST /works/{id}/views` 无时长字段 | 服务端无法验证停留时长，刷量拦不住 | 信任客户端；v1.1 可加 `dwellMs` 并做阈值校验 |
 | G-12 | 契约未定义「天」的时区（影响 UV 归日与 T+1 派发窗口） | 跨时区用户 UV 归属不一致，派发时刻漂移 | 统一 `UV_DAY_TZ`（默认 UTC），UV 与 job 共用 |
 | G-13 | 评论 200 字未定义计数单位（Unicode 标量 / UTF-16 code unit / 字节） | 表情与生僻字导致前后端判定不一致 | 服务端按 Unicode 标量计，契约 v1.1 明确单位 |
-| G-14 | `Session` schema 没有 `token` 字段，但契约正文写「token 由 `POST /auth/login` 返回」 | 客户端拿不到 Bearer token | 登录响应额外返回 `token`（OpenAPI 默认允许额外字段），契约 v1.1 补进 `Session` 或独立 LoginResponse |
+| G-15 ✅v1.2 | 契约没有作品创建/发布接口，v1.0/v1.1 内容只能靠种子导入 | 「用户发作品」链路缺失，动态与徽章都建立在已有作品上 | v1.2 已补 `POST /works`、`PATCH /works/{id}`、`POST /works/{id}/publish` |
+| G-16 ✅v1.2 | 契约未声明限流，写接口可被无限刷 | 无 429 语义，客户端无法退避 | 服务端按 token/IP 固定窗口限流；v1.2 全量补 `429 TooManyRequests` || G-14 ✅v1.1 | `Session` schema 没有 `token` 字段，但契约正文写「token 由 `POST /auth/login` 返回」 | 客户端拿不到 Bearer token | 登录响应返回 `token`；v1.1 已把可选 `token` 写入 `Session` |
 
 ### 假设（实现先采纳，待评审）
 

@@ -78,7 +78,7 @@ jobs:
         run: |
           cargo build
           ./target/debug/feel seed
-          ENABLE_DEV_API=true ENABLE_SCHEDULER=false BIND_ADDR=127.0.0.1:8080 \
+          ENABLE_DEV_API=true ENABLE_SCHEDULER=false RATE_LIMIT_PER_MINUTE=0 BIND_ADDR=127.0.0.1:8080 \
             ./target/debug/feel &
           for i in $(seq 1 30); do
             curl -fsS http://127.0.0.1:8080/healthz && break

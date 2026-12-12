@@ -2,12 +2,67 @@
 
 use axum::Json;
 use axum::extract::State;
+use axum::http::StatusCode;
 
-use crate::api::dto::{CommunityMember, LikeState, SaveState, ViewCounted, Work, WorkView};
+use crate::api::ApiJson;
+use crate::api::dto::{
+    CommunityMember, CreateWorkRequest, LikeState, SaveState, UpdateWorkRequest, ViewCounted, Work,
+    WorkView,
+};
 use crate::api::{AppState, PathId};
 use crate::auth::{AuthUser, MaybeUser};
 use crate::error::ApiError;
-use crate::works;
+use crate::works::{self, DraftInput, DraftPatch};
+
+/// `POST /works`：创建草稿（契约 v1.2）。
+pub async fn create_work(
+    State(state): State<AppState>,
+    AuthUser(user): AuthUser,
+    ApiJson(request): ApiJson<CreateWorkRequest>,
+) -> Result<(StatusCode, Json<Work>), ApiError> {
+    let work = works::create_draft(
+        &state.pool,
+        &user.id,
+        DraftInput {
+            title: request.title,
+            body: request.body,
+            kind: request.kind,
+            cover_color: request.cover_color,
+            cover_url: request.cover_url,
+            duration_seconds: request.duration_seconds,
+        },
+    )
+    .await?;
+    Ok((StatusCode::CREATED, Json(work.into())))
+}
+
+/// `PATCH /works/{id}`：编辑自己的草稿（契约 v1.2）。
+pub async fn update_work(
+    State(state): State<AppState>,
+    PathId(id): PathId,
+    AuthUser(user): AuthUser,
+    ApiJson(request): ApiJson<UpdateWorkRequest>,
+) -> Result<Json<Work>, ApiError> {
+    let patch = DraftPatch {
+        title: request.title,
+        body: request.body,
+        cover_color: request.cover_color,
+        cover_url: request.cover_url,
+        duration_seconds: request.duration_seconds,
+    };
+    let work = works::update_draft(&state.pool, &id, &user.id, patch).await?;
+    Ok(Json(work.into()))
+}
+
+/// `POST /works/{id}/publish`：发布自己的草稿（契约 v1.2）。
+pub async fn publish_work(
+    State(state): State<AppState>,
+    PathId(id): PathId,
+    AuthUser(user): AuthUser,
+) -> Result<Json<Work>, ApiError> {
+    let work = works::publish(&state.pool, &id, &user.id).await?;
+    Ok(Json(work.into()))
+}
 
 /// `GET /community/members`：游客可读，登录后不含自己。
 pub async fn community_members(

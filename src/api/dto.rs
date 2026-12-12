@@ -361,3 +361,33 @@ pub struct GrantedResult {
 pub struct SwitchUserRequest {
     pub user_id: String,
 }
+
+/// `POST /works` 请求体（契约 v1.2：创建草稿）。
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CreateWorkRequest {
+    pub title: String,
+    pub body: String,
+    pub kind: WorkKind,
+    pub cover_color: String,
+    #[serde(default)]
+    pub cover_url: Option<String>,
+    #[serde(default)]
+    pub duration_seconds: Option<i32>,
+}
+
+/// `PATCH /works/{id}` 请求体（只改草稿；缺省字段保持原值）。
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct UpdateWorkRequest {
+    #[serde(default)]
+    pub title: Option<String>,
+    #[serde(default)]
+    pub body: Option<String>,
+    #[serde(default)]
+    pub cover_color: Option<String>,
+    #[serde(default)]
+    pub cover_url: Option<String>,
+    #[serde(default)]
+    pub duration_seconds: Option<i32>,
+}

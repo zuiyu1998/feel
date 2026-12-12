@@ -90,7 +90,7 @@ async fn invalid_identifiers_are_rejected() {
         &app,
         "POST",
         "/api/v1/dev/simulate-reads",
-        None,
+        Some(&token),
         Some(json!({ "articleId": "", "count": 1 })),
     )
     .await;
@@ -233,13 +233,17 @@ async fn activity_is_limited_to_30() {
 
 #[tokio::test]
 #[serial]
-async fn dev_endpoints_require_flag() {
+async fn dev_endpoints_require_login() {
     let Some((_pool, app)) = setup(true).await else {
         common::skip_notice();
         return;
     };
-    // setup 里 enable_dev_api = true，接口可用
-    let (status, _) = send(&app, "POST", "/api/v1/dev/reset", None, None).await;
+    let (status, body) = send(&app, "POST", "/api/v1/dev/reset", None, None).await;
+    assert_eq!(status, StatusCode::UNAUTHORIZED);
+    assert_eq!(body["code"], "unauthorized");
+
+    let (_, token) = common::login(&app, "13800000001").await;
+    let (status, _) = send(&app, "POST", "/api/v1/dev/reset", Some(&token), None).await;
     assert_eq!(status, StatusCode::NO_CONTENT);
 }
 
@@ -251,11 +255,13 @@ async fn simulate_reads_adds_unique_views() {
         return;
     };
 
+    let (_, token) = common::login(&app, "13800000001").await;
+
     let (status, body) = send(
         &app,
         "POST",
         "/api/v1/dev/simulate-reads",
-        None,
+        Some(&token),
         Some(json!({ "articleId": "a1", "count": 5 })),
     )
     .await;
@@ -269,7 +275,7 @@ async fn simulate_reads_adds_unique_views() {
         &app,
         "POST",
         "/api/v1/dev/simulate-reads",
-        None,
+        Some(&token),
         Some(json!({ "articleId": "a1", "count": 0 })),
     )
     .await;
@@ -280,7 +286,7 @@ async fn simulate_reads_adds_unique_views() {
         &app,
         "POST",
         "/api/v1/dev/simulate-reads",
-        None,
+        Some(&token),
         Some(json!({ "articleId": "a4", "count": 1 })),
     )
     .await;
@@ -301,11 +307,12 @@ async fn advance_day_dispatches_badges() {
         .await
         .unwrap();
 
-    let (status, body) = send(&app, "POST", "/api/v1/dev/advance-day", None, None).await;
+    let (_, token) = common::login(&app, "13800000001").await;
+    let (status, body) = send(&app, "POST", "/api/v1/dev/advance-day", Some(&token), None).await;
     assert_eq!(status, StatusCode::OK);
     assert_eq!(body["granted"], 1, "u3 新得「初见」");
 
-    let (_, again) = send(&app, "POST", "/api/v1/dev/advance-day", None, None).await;
+    let (_, again) = send(&app, "POST", "/api/v1/dev/advance-day", Some(&token), None).await;
     assert_eq!(again["granted"], 0, "重复推进幂等");
 }
 
@@ -328,7 +335,7 @@ async fn reset_restores_seed_data() {
     .await;
     assert_eq!(status, StatusCode::OK);
 
-    let (status, _) = send(&app, "POST", "/api/v1/dev/reset", None, None).await;
+    let (status, _) = send(&app, "POST", "/api/v1/dev/reset", Some(&u1_token), None).await;
     assert_eq!(status, StatusCode::NO_CONTENT);
 
     let (_, detail) = send(&app, "GET", "/api/v1/users/u1", None, None).await;
@@ -344,11 +351,12 @@ async fn switch_user_issues_token_for_target() {
         return;
     };
 
+    let (_, token) = common::login(&app, "13800000001").await;
     let (status, body) = send(
         &app,
         "POST",
         "/api/v1/dev/switch-user",
-        None,
+        Some(&token),
         Some(json!({ "userId": "u3" })),
     )
     .await;
@@ -365,7 +373,7 @@ async fn switch_user_issues_token_for_target() {
         &app,
         "POST",
         "/api/v1/dev/switch-user",
-        None,
+        Some(token),
         Some(json!({ "userId": "nope" })),
     )
     .await;

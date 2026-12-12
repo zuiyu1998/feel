@@ -28,6 +28,15 @@ pub enum ApiError {
     NicknameTaken,
     #[error("nickname_locked")]
     NicknameLocked,
+    /// 已发布作品不可编辑（契约 v1.2）。
+    #[error("work_locked")]
+    WorkLocked,
+    /// 重复发布（契约 v1.2）。
+    #[error("already_published")]
+    AlreadyPublished,
+    /// 触发限流（契约 v1.2 的 429）。
+    #[error("rate_limited")]
+    RateLimited,
     /// 其它参数校验失败：统一 `400 invalid_request`，message 说明具体原因。
     #[error("{0}")]
     Invalid(&'static str),
@@ -56,6 +65,9 @@ impl ApiError {
             ApiError::CommentTooLong => "comment_too_long",
             ApiError::NicknameTaken => "nickname_taken",
             ApiError::NicknameLocked => "nickname_locked",
+            ApiError::WorkLocked => "work_locked",
+            ApiError::AlreadyPublished => "already_published",
+            ApiError::RateLimited => "rate_limited",
             ApiError::InvalidPhone => "invalid_phone",
             ApiError::InvalidCode => "invalid_code",
             ApiError::NotFound => "not_found",
@@ -80,6 +92,8 @@ impl ApiError {
             | ApiError::Invalid(_)
             | ApiError::Json(_) => StatusCode::BAD_REQUEST,
             ApiError::NicknameTaken | ApiError::NicknameLocked => StatusCode::CONFLICT,
+            ApiError::WorkLocked | ApiError::AlreadyPublished => StatusCode::CONFLICT,
+            ApiError::RateLimited => StatusCode::TOO_MANY_REQUESTS,
             ApiError::Db(_) => StatusCode::INTERNAL_SERVER_ERROR,
         }
     }
@@ -96,6 +110,9 @@ impl ApiError {
             ApiError::Forbidden => "没有操作权限",
             ApiError::NicknameTaken => "昵称已被占用",
             ApiError::NicknameLocked => "昵称 30 天内只能修改一次",
+            ApiError::WorkLocked => "作品已发布，不能再编辑",
+            ApiError::AlreadyPublished => "作品已经发布过了",
+            ApiError::RateLimited => "请求过于频繁",
             ApiError::InvalidRequest | ApiError::Json(_) => "请求参数不合法",
             ApiError::Invalid(message) => message,
             ApiError::Db(_) => "服务器内部错误",
