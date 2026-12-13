@@ -16,8 +16,6 @@ pub mod handler;
 
 /// 动态条数上限（契约：最近 30 条，不分页）。
 pub const ACTIVITY_LIMIT: i64 = 30;
-/// 作品摘要长度（契约：60 字）。
-pub const EXCERPT_CHARS: usize = 60;
 
 #[derive(Debug, Clone, FromRow)]
 struct FeedRow {
@@ -47,15 +45,6 @@ struct BadgePayloadRow {
     influence: i32,
     description: String,
     article_title: Option<String>,
-}
-
-/// 截取摘要：换行折叠为空格，按 Unicode 标量取前 60 字（G-13 同口径）。
-pub fn excerpt(body: &str) -> String {
-    let normalized: String = body
-        .chars()
-        .map(|c| if c == '\n' || c == '\r' { ' ' } else { c })
-        .collect();
-    normalized.trim().chars().take(EXCERPT_CHARS).collect()
 }
 
 /// 动态流：只含「已连接 ∪ 我反馈过 ∪ 反馈过我」的人（不含自己），时间倒序（keyset 分页）。
@@ -128,7 +117,7 @@ pub async fn feed(
                 articles.get(&row.ref_id).map(|payload| ActivityArticle {
                     id: payload.id.clone(),
                     title: payload.title.clone(),
-                    excerpt: excerpt(&payload.body),
+                    excerpt: crate::works::excerpt(&payload.body),
                     cover_url: payload.cover_url.clone(),
                     cover_color: payload.cover_color.clone(),
                     kind: payload.kind,
@@ -241,19 +230,4 @@ async fn badge_payloads(
         .into_iter()
         .map(|row| (row.grant_id.clone(), row))
         .collect())
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn excerpt_collapses_newlines_and_truncates() {
-        assert_eq!(excerpt("第一段\n第二段"), "第一段 第二段");
-        assert_eq!(excerpt("  前后空白  "), "前后空白");
-        assert!(excerpt("").is_empty());
-
-        let long = "好".repeat(80);
-        assert_eq!(excerpt(&long).chars().count(), EXCERPT_CHARS);
-    }
 }

@@ -8,7 +8,7 @@ use crate::api::ApiJson;
 use crate::api::cursor::PageQuery;
 use crate::api::dto::{
     CommunityMember, CreateWorkRequest, LikeState, MyWorksQuery, SaveState, UpdateWorkRequest,
-    ViewCounted, Work, WorkView,
+    ViewCounted, Work, WorkSummary, WorkView,
 };
 use crate::api::{AppState, PathId};
 use crate::auth::{AuthUser, MaybeUser};
@@ -81,7 +81,7 @@ pub async fn community_members(
 pub async fn community_works(
     State(state): State<AppState>,
     query: PageQuery,
-) -> Result<Json<Vec<Work>>, ApiError> {
+) -> Result<Json<Vec<WorkSummary>>, ApiError> {
     let limit = query.limit(Some(works::COMMUNITY_LIMIT))?;
     let before = match query.cursor_id() {
         Some(id) => match works::cursor_time_published(&state.pool, id).await? {
@@ -96,13 +96,15 @@ pub async fn community_works(
         before.as_ref().map(|(at, id)| (at, id.as_str())),
     )
     .await?;
-    Ok(Json(works.into_iter().map(Work::from).collect()))
+    Ok(Json(works.into_iter().map(WorkSummary::from).collect()))
 }
 
 /// `GET /community/works/recommended`：热度 = 去重阅读 + 收藏 × 5。
-pub async fn recommended_works(State(state): State<AppState>) -> Result<Json<Vec<Work>>, ApiError> {
+pub async fn recommended_works(
+    State(state): State<AppState>,
+) -> Result<Json<Vec<WorkSummary>>, ApiError> {
     let works = works::recommended_works(&state.pool, works::RECOMMENDED_LIMIT).await?;
-    Ok(Json(works.into_iter().map(Work::from).collect()))
+    Ok(Json(works.into_iter().map(WorkSummary::from).collect()))
 }
 
 /// `GET /me/works`：我的作品，支持 status 过滤与 keyset 分页（契约 v1.3）。
@@ -110,7 +112,7 @@ pub async fn my_works(
     State(state): State<AppState>,
     AuthUser(user): AuthUser,
     query: MyWorksQuery,
-) -> Result<Json<Vec<Work>>, ApiError> {
+) -> Result<Json<Vec<WorkSummary>>, ApiError> {
     let status = match query.status.as_deref() {
         None => MyWorksStatus::Published,
         Some(value) => MyWorksStatus::parse(value)
@@ -132,7 +134,7 @@ pub async fn my_works(
         before.as_ref().map(|(at, id)| (at, id.as_str())),
     )
     .await?;
-    Ok(Json(works.into_iter().map(Work::from).collect()))
+    Ok(Json(works.into_iter().map(WorkSummary::from).collect()))
 }
 
 /// `GET /works/{id}`：详情；草稿对非作者按 404 处理（A-03）。

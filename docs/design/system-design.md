@@ -337,11 +337,11 @@ HTTP 方法 / 路径 → 模块 → 权限（guest 可读 / member 才能写）�
 | `POST /auth/logout` | auth | member | 删除/失效当前 token → `204` |
 | `GET /me` | users | member | 资料 + `preview` + `wall` + `stats`（A-02） |
 | `PATCH /me` | users | member | 昵称 2–20、唯一、30 天；`avatarColor` 白名单 → `200 User` |
-| `GET /me/works` | works | member | 已发布作品，`published_at DESC` |
+| `GET /me/works` | works | member | `WorkSummary[]`，支持 `status` 与 keyset 分页（v2/v1.3） |
 | `GET /me/badges` | badges | member | `influence DESC LIMIT 20` |
 | `GET /community/members` | community | guest | `last_active_at DESC`，排除自己（游客时排除为空集） |
-| `GET /community/works` | community | guest | 已发布，`published_at DESC` |
-| `GET /community/works/recommended` | community | guest | 热度 = `unique_views + saved_by*5`，同分 `published_at DESC`，`LIMIT 20` |
+| `GET /community/works` | community | guest | 已发布，`published_at DESC`；返回 `WorkSummary[]`（摘要 + 统计，v2） |
+| `GET /community/works/recommended` | community | guest | 热度 = `unique_views + saved_by*5`，同分 `published_at DESC`，`LIMIT 20`；`WorkSummary[]` 带统计（v2） |
 | `GET /works/{id}` | works | guest | 作品 + 作者 + 统计 + 当前用户 `saved/liked` + 社区名；草稿仅作者可见（A-03） |
 | `POST /works` | works | member | 创建草稿：标题 1–100、正文 ≤20000、视频需 `durationSeconds`（v1.2） |
 | `PATCH /works/{id}` | works | member | 编辑自己的草稿；已发布 `409 work_locked`；他人 404（v1.2） |
@@ -598,7 +598,7 @@ UV 的「天」按 `UV_DAY_TZ` 归日（默认 UTC，例如 `+08:00`），与 T+
 - **P1**（契约 v1.3，子模块 `2e3a8d5`）：`/me/works` 支持 `status`（修复草稿无法再列出的缺口）、
   社区列表 / 我的作品 / 评论 / 动态的 keyset 分页（`limit` + `cursor`，游标即上一页最后一条的 id，
   无法解析的游标返回空页而不是报错）、`reconcile_stats` 计数核对任务（每日随派发执行，只告警不修复）、
-  `UV_DAY_TZ` 落地（固定偏移，默认 UTC）。
+  `UV_DAY_TZ` 落地（固定偏移，默认 UTC）。\n- **v2.0**（契约子模块 `0cd9625`）：列表改用 `WorkSummary`（`excerpt` + `stats`，不含 `body`），\n  推荐/社区/我的作品直接带统计；删除未使用的 `CommunityArticle`。
 - `WorkSummary`（列表不返回 `body`）仍是破坏性变更，留待 v2。
 
 ## 12. 契约缺口与待决问题
@@ -610,8 +610,8 @@ UV 的「天」按 `UV_DAY_TZ` 归日（默认 UTC，例如 `+08:00`），与 T+
 | G-01 ✅v1.1 | 根级 `security: bearerAuth` 对全部操作生效，仅 `/session`、`/auth/login` 覆盖为公开，与「游客可读」矛盾 | 按契约语义，所有读接口都需鉴权 | 读接口按业务规则开放；v1.1 已给公开 GET 补 `security: []` |
 | G-02 ✅v1.1 | 写接口未声明 401/403/404 | 契约测试无法校验未登录与越权行为 | 按错误码表返回；v1.1 已补 401 / 400 / 404 声明 |
 | G-03 | `POST /works/{id}/views` 未说明是否需登录 | 游客阅读是否计 UV、是否报 401 不明确 | 允许游客，UV 只对已登录账号去重（A-04） |
-| G-04 | `CommunityArticle` schema 定义但无端点引用，社区列表返回 `Work[]` 且不含统计 | 社区卡片拿不到阅读/收藏数 | 按 `Work[]` 返回，契约 v1.1 决定是否合并 |
-| G-05 | `Work.body` 为必填，列表接口返回全文 | 列表响应体积随正文增长，推荐 20 条时明显 | 按契约返回全文，建议 v1.1 引入 `WorkSummary` |
+| G-04 ✅v2 | `CommunityArticle` schema 定义但无端点引用，社区列表不含统计 | 社区卡片拿不到阅读/收藏数 | v2 删除 `CommunityArticle`，列表改 `WorkSummary` 并带 `stats` |
+| G-05 ✅v2 | `Work.body` 为必填，列表接口返回全文 | 列表响应体积随正文增长 | v2 列表改 `WorkSummary`（`excerpt` + `stats`，无 `body`），详情仍返回全文 |
 | G-06 | `Work` 与 `Article` 命名混用（`ArticleStats.articleId`、mock 名 `fetchMyArticles`、`simulate-reads` 的 `articleId`） | 后端 DTO 需双命名映射 | 内部统一 `work`，仅在契约要求的字段名上保留 `articleId` / `article` |
 | G-07 | `MyProfile.preview` 与 `wall` 语义未定义 | 无法实现两个数组的区分 | `preview` = 影响力前 3，`wall` = 前 20（A-02） |
 | G-08 ✅v1.3 | 列表/评论无分页 | 热门作品评论全量序列化 | v1.3 给社区列表、我的作品、评论、动态加 `limit` + `cursor` keyset 分页；推荐仍固定前 20 |

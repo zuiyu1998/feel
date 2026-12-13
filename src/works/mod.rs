@@ -58,6 +58,29 @@ pub struct WorkRow {
     pub duration_seconds: Option<i32>,
 }
 
+/// 列表摘要长度（契约 v2.0：正文前 60 字）。
+pub const EXCERPT_CHARS: usize = 60;
+
+/// 列表摘要：换行折叠为空格，按 Unicode 标量截断。
+pub fn excerpt(body: &str) -> String {
+    let normalized: String = body
+        .chars()
+        .map(|c| if c == '\n' || c == '\r' { ' ' } else { c })
+        .collect();
+    normalized.trim().chars().take(EXCERPT_CHARS).collect()
+}
+
+/// 列表查询行：作品 + 统计（v2.0 列表直接带统计）。
+#[derive(Debug, Clone, FromRow)]
+pub struct WorkWithStats {
+    #[sqlx(flatten)]
+    pub work: WorkRow,
+    pub views: i64,
+    pub unique_views: i64,
+    pub saved_by: i32,
+    pub likes: i32,
+}
+
 impl From<WorkRow> for Work {
     fn from(row: WorkRow) -> Self {
         Self {
@@ -221,13 +244,17 @@ pub async fn published_works(
     pool: &PgPool,
     limit: Option<i64>,
     before: Option<(&OffsetDateTime, &str)>,
-) -> Result<Vec<WorkRow>, sqlx::Error> {
+) -> Result<Vec<WorkWithStats>, sqlx::Error> {
     let (at, id) = match before {
         Some((at, id)) => (Some(*at), Some(id)),
         None => (None, None),
     };
-    sqlx::query_as::<_, WorkRow>(
-        "SELECT w.* FROM works w \
+    sqlx::query_as::<_, WorkWithStats>(
+        "SELECT w.*, COALESCE(s.views, 0) AS views, \
+                COALESCE(s.unique_views, 0) AS unique_views, \
+                COALESCE(s.saved_by, 0) AS saved_by, \
+                COALESCE(s.likes, 0) AS likes \
+         FROM works w LEFT JOIN article_stats s ON s.article_id = w.id \
          WHERE w.status = 'published' \
            AND ($1::timestamptz IS NULL OR (w.published_at, w.id) < ($1, $2::text)) \
          ORDER BY w.published_at DESC, w.id DESC \
@@ -254,9 +281,16 @@ pub async fn cursor_time_published(
 }
 
 /// 推荐：热度 = 去重阅读 + 收藏 × 5，同分按发布时间倒序（§5.6）。
-pub async fn recommended_works(pool: &PgPool, limit: i64) -> Result<Vec<WorkRow>, sqlx::Error> {
-    sqlx::query_as::<_, WorkRow>(
-        "SELECT w.* FROM works w \
+pub async fn recommended_works(
+    pool: &PgPool,
+    limit: i64,
+) -> Result<Vec<WorkWithStats>, sqlx::Error> {
+    sqlx::query_as::<_, WorkWithStats>(
+        "SELECT w.*, COALESCE(s.views, 0) AS views, \
+                COALESCE(s.unique_views, 0) AS unique_views, \
+                COALESCE(s.saved_by, 0) AS saved_by, \
+                COALESCE(s.likes, 0) AS likes \
+         FROM works w \
          LEFT JOIN article_stats s ON s.article_id = w.id \
          WHERE w.status = 'published' \
          ORDER BY COALESCE(s.unique_views, 0) + COALESCE(s.saved_by, 0) * 5 DESC, \
@@ -302,20 +336,24 @@ pub async fn my_works(
     status: MyWorksStatus,
     limit: Option<i64>,
     before: Option<(&OffsetDateTime, &str)>,
-) -> Result<Vec<WorkRow>, sqlx::Error> {
+) -> Result<Vec<WorkWithStats>, sqlx::Error> {
     let (filter, sort) = status.parts();
     let (at, id) = match before {
         Some((at, id)) => (Some(*at), Some(id)),
         None => (None, None),
     };
     let sql = format!(
-        "SELECT w.* FROM works w \
+        "SELECT w.*, COALESCE(s.views, 0) AS views, \
+                COALESCE(s.unique_views, 0) AS unique_views, \
+                COALESCE(s.saved_by, 0) AS saved_by, \
+                COALESCE(s.likes, 0) AS likes \
+         FROM works w LEFT JOIN article_stats s ON s.article_id = w.id \
          WHERE w.author_id = $1 AND {filter} \
            AND ($2::timestamptz IS NULL OR ({sort}, w.id) < ($2, $3::text)) \
          ORDER BY {sort} DESC, w.id DESC \
          LIMIT $4"
     );
-    sqlx::query_as::<_, WorkRow>(&sql)
+    sqlx::query_as::<_, WorkWithStats>(&sql)
         .bind(user_id)
         .bind(at)
         .bind(id)
@@ -680,6 +718,16 @@ fn validate_duration(kind: WorkKind, duration: Option<i32>) -> Result<Option<i32
 mod tests {
     use super::*;
     use time::macros::datetime;
+
+    #[test]
+    fn excerpt_collapses_newlines_and_truncates() {
+        assert_eq!(excerpt("第一段\n第二段"), "第一段 第二段");
+        assert_eq!(excerpt("  前后空白  "), "前后空白");
+        assert!(excerpt("").is_empty());
+
+        let long = "好".repeat(80);
+        assert_eq!(excerpt(&long).chars().count(), EXCERPT_CHARS);
+    }
 
     #[test]
     fn uv_day_uses_configured_offset() {

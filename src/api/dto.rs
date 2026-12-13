@@ -82,6 +82,54 @@ pub struct Work {
     pub duration_seconds: Option<i32>,
 }
 
+/// `#/components/schemas/WorkSummary`（v2.0：列表不返回正文，直接带统计）
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct WorkSummary {
+    pub id: String,
+    pub author_id: String,
+    pub community_id: String,
+    pub title: String,
+    pub excerpt: String,
+    pub status: WorkStatus,
+    #[serde(with = "ts::option")]
+    pub published_at: Option<OffsetDateTime>,
+    #[serde(with = "ts")]
+    pub updated_at: OffsetDateTime,
+    pub kind: WorkKind,
+    pub cover_color: String,
+    pub cover_url: Option<String>,
+    pub duration_seconds: Option<i32>,
+    pub stats: ArticleStats,
+}
+
+impl From<crate::works::WorkWithStats> for WorkSummary {
+    fn from(row: crate::works::WorkWithStats) -> Self {
+        let work = row.work;
+        Self {
+            stats: ArticleStats {
+                article_id: work.id.clone(),
+                views: row.views,
+                unique_views: row.unique_views,
+                saved_by: row.saved_by,
+                likes: row.likes,
+            },
+            excerpt: crate::works::excerpt(&work.body),
+            id: work.id,
+            author_id: work.author_id,
+            community_id: work.community_id,
+            title: work.title,
+            status: work.status,
+            published_at: work.published_at,
+            updated_at: work.updated_at,
+            kind: work.kind,
+            cover_color: work.cover_color,
+            cover_url: work.cover_url,
+            duration_seconds: work.duration_seconds,
+        }
+    }
+}
+
 /// `#/components/schemas/ArticleStats`
 #[derive(Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
