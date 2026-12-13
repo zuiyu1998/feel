@@ -4,58 +4,8 @@ mod common;
 
 use axum::http::StatusCode;
 use common::{send, setup};
-use feel::api::{AppState, router};
-use feel::config::Config;
-use serde_json::{Value, json};
+use serde_json::json;
 use serial_test::serial;
-
-const MOD_TOKEN: &str = "test-mod-token";
-
-fn moderation_headers(token: &str) -> Vec<(&'static str, String)> {
-    vec![("x-moderator-token", token.to_owned())]
-}
-
-async fn send_with_headers(
-    app: &axum::Router,
-    method: &str,
-    uri: &str,
-    bearer: Option<&str>,
-    headers: Vec<(&'static str, String)>,
-    body: Option<Value>,
-) -> (StatusCode, Value) {
-    use axum::body::Body;
-    use axum::http::Request;
-    use http_body_util::BodyExt;
-    use tower::ServiceExt;
-
-    let mut builder = Request::builder()
-        .method(method)
-        .uri(uri)
-        .header("content-type", "application/json");
-    if let Some(token) = bearer {
-        builder = builder.header("authorization", format!("Bearer {token}"));
-    }
-    for (name, value) in headers {
-        builder = builder.header(name, value);
-    }
-    let body = match body {
-        Some(value) => Body::from(value.to_string()),
-        None => Body::empty(),
-    };
-    let response = app
-        .clone()
-        .oneshot(builder.body(body).unwrap())
-        .await
-        .unwrap();
-    let status = response.status();
-    let bytes = response.into_body().collect().await.unwrap().to_bytes();
-    let value = if bytes.is_empty() {
-        Value::Null
-    } else {
-        serde_json::from_slice(&bytes).unwrap()
-    };
-    (status, value)
-}
 
 #[tokio::test]
 #[serial]
@@ -253,46 +203,47 @@ async fn report_comment_creates_pending_and_dedupes() {
 
 #[tokio::test]
 #[serial]
-async fn moderation_requires_token_and_lists_reports() {
+async fn moderation_requires_role_and_lists_reports() {
     let Some((_pool, app)) = setup(true).await else {
         common::skip_notice();
         return;
     };
 
-    // 未带 token → 401；错误 token → 401
+    // 未登录 → 401
     let (status, body) = send(&app, "GET", "/api/v1/moderation/reports", None, None).await;
     assert_eq!(status, StatusCode::UNAUTHORIZED);
     assert_eq!(body["code"], "unauthorized");
 
-    let (status, _) = send_with_headers(
+    // 普通成员 → 403
+    let (_, member_token) = common::login(&app, "13800000003").await;
+    let (status, body) = send(
         &app,
         "GET",
         "/api/v1/moderation/reports",
-        None,
-        moderation_headers("wrong"),
+        Some(&member_token),
         None,
     )
     .await;
-    assert_eq!(status, StatusCode::UNAUTHORIZED);
+    assert_eq!(status, StatusCode::FORBIDDEN);
+    assert_eq!(body["code"], "forbidden");
 
-    // 创建一条举报后用正确 token 查看
-    let (_, user_token) = common::login(&app, "13800000001").await;
+    // 运营账号（OPERATOR_PHONES 登录时提升）→ 200
+    let (_, operator_token) = common::login(&app, "13800000001").await;
     let (status, _) = send(
         &app,
         "POST",
         "/api/v1/comments/c1/reports",
-        Some(&user_token),
+        Some(&member_token),
         Some(json!({ "reason": "广告" })),
     )
     .await;
     assert_eq!(status, StatusCode::CREATED);
 
-    let (status, reports) = send_with_headers(
+    let (status, reports) = send(
         &app,
         "GET",
         "/api/v1/moderation/reports",
-        None,
-        moderation_headers(MOD_TOKEN),
+        Some(&operator_token),
         None,
     )
     .await;
@@ -304,12 +255,11 @@ async fn moderation_requires_token_and_lists_reports() {
     let report_id = reports[0]["id"].as_str().unwrap().to_owned();
 
     // dismiss 后不再出现在 pending 列表
-    let (status, resolved) = send_with_headers(
+    let (status, resolved) = send(
         &app,
         "POST",
         &format!("/api/v1/moderation/reports/{report_id}/resolve"),
-        None,
-        moderation_headers(MOD_TOKEN),
+        Some(&operator_token),
         Some(json!({ "decision": "dismiss", "note": "不构成违规" })),
     )
     .await;
@@ -318,24 +268,22 @@ async fn moderation_requires_token_and_lists_reports() {
     assert!(!resolved["reviewedAt"].is_null());
     assert_eq!(resolved["note"], "不构成违规");
 
-    let (_, pending) = send_with_headers(
+    let (_, pending) = send(
         &app,
         "GET",
         "/api/v1/moderation/reports",
-        None,
-        moderation_headers(MOD_TOKEN),
+        Some(&operator_token),
         None,
     )
     .await;
     assert_eq!(pending.as_array().unwrap().len(), 0);
 
     // 重复处理 → 409
-    let (status, body) = send_with_headers(
+    let (status, body) = send(
         &app,
         "POST",
         &format!("/api/v1/moderation/reports/{report_id}/resolve"),
-        None,
-        moderation_headers(MOD_TOKEN),
+        Some(&operator_token),
         Some(json!({ "decision": "dismiss" })),
     )
     .await;
@@ -351,23 +299,23 @@ async fn moderation_delete_comment_removes_it() {
         return;
     };
 
-    let (_, user_token) = common::login(&app, "13800000001").await;
+    let (_, member_token) = common::login(&app, "13800000003").await;
     let (_, report) = send(
         &app,
         "POST",
         "/api/v1/comments/c1/reports",
-        Some(&user_token),
+        Some(&member_token),
         Some(json!({ "reason": "违规" })),
     )
     .await;
     let report_id = report["id"].as_str().unwrap().to_owned();
 
-    let (status, resolved) = send_with_headers(
+    let (_, operator_token) = common::login(&app, "13800000001").await;
+    let (status, resolved) = send(
         &app,
         "POST",
         &format!("/api/v1/moderation/reports/{report_id}/resolve"),
-        None,
-        moderation_headers(MOD_TOKEN),
+        Some(&operator_token),
         Some(json!({ "decision": "delete_comment" })),
     )
     .await;
@@ -387,33 +335,32 @@ async fn moderation_delete_comment_removes_it() {
 
 #[tokio::test]
 #[serial]
-async fn moderation_disabled_when_token_not_configured() {
-    let Some((pool, _app)) = setup(true).await else {
+async fn seeded_moderator_can_review_reports() {
+    let Some((_pool, app)) = setup(true).await else {
         common::skip_notice();
         return;
     };
 
-    let config = Config {
-        database_url: "postgres://unused".to_owned(),
-        bind_addr: "127.0.0.1:0".parse().unwrap(),
-        enable_dev_api: true,
-        sms_mock_code: "123456".to_owned(),
-        token_ttl_days: 30,
-        enable_scheduler: false,
-        badge_dispatch_at: (3, 0),
-        rate_limit_per_minute: 0,
-        uv_day_offset_minutes: 0,
-        moderator_token: None,
-    };
-    let app = router(AppState::new(config, pool));
-
-    let (status, body) = send_with_headers(
+    // u2 在种子数据里是 moderator
+    let (_, moderator_token) = common::login(&app, "13800000002").await;
+    let (status, reports) = send(
         &app,
         "GET",
         "/api/v1/moderation/reports",
+        Some(&moderator_token),
         None,
-        moderation_headers("anything"),
-        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(reports.as_array().unwrap().len(), 0);
+
+    // 但 moderator 不能改角色（仅 operator）
+    let (status, body) = send(
+        &app,
+        "PATCH",
+        "/api/v1/moderation/users/u3/role",
+        Some(&moderator_token),
+        Some(json!({ "role": "moderator" })),
     )
     .await;
     assert_eq!(status, StatusCode::FORBIDDEN);

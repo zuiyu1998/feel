@@ -7,12 +7,13 @@ use axum::http::StatusCode;
 use crate::api::ApiJson;
 use crate::api::cursor::PageQuery;
 use crate::api::dto::{
-    CommunityMember, CreateWorkRequest, LikeState, MyWorksQuery, SaveState, UpdateWorkRequest,
-    ViewCounted, Work, WorkSummary, WorkView,
+    CommunityMember, CreateReportRequest, CreateWorkRequest, LikeState, MyWorksQuery, Report,
+    SaveState, UpdateWorkRequest, ViewCounted, Work, WorkSummary, WorkView,
 };
 use crate::api::{AppState, PathId};
 use crate::auth::{AuthUser, MaybeUser};
 use crate::error::ApiError;
+use crate::reports;
 use crate::works::{self, DraftInput, DraftPatch, MyWorksStatus};
 
 /// `POST /works`：创建草稿（契约 v1.2）。
@@ -63,6 +64,17 @@ pub async fn unpublish_work(
 ) -> Result<Json<Work>, ApiError> {
     let work = works::unpublish(&state.pool, &id, &user.id).await?;
     Ok(Json(work.into()))
+}
+
+/// `POST /works/{id}/reports`：举报作品（契约 v4.0）。
+pub async fn report_work(
+    State(state): State<AppState>,
+    PathId(id): PathId,
+    AuthUser(user): AuthUser,
+    ApiJson(request): ApiJson<CreateReportRequest>,
+) -> Result<(StatusCode, Json<Report>), ApiError> {
+    let report = reports::create_work_report(&state.pool, &user.id, &id, &request.reason).await?;
+    Ok((StatusCode::CREATED, Json(report)))
 }
 
 /// `DELETE /works/{id}`：软删除自己的作品（契约 v3.0）。

@@ -10,7 +10,7 @@ use time::{Duration, OffsetDateTime};
 
 use crate::api::AppState;
 use crate::error::ApiError;
-use crate::users::{self, UserRow};
+use crate::users::{self, UserRole, UserRow};
 
 /// 会话 token 的有效期（天），见 system-design.md §5.1。
 pub const DEFAULT_TOKEN_TTL_DAYS: i64 = 30;
@@ -127,6 +127,44 @@ impl FromRequestParts<AppState> for AuthUser {
         match MaybeUser::from_request_parts(parts, state).await? {
             MaybeUser(Some(user)) => Ok(AuthUser(user)),
             MaybeUser(None) => Err(ApiError::Unauthorized),
+        }
+    }
+}
+
+/// 社区管理员（`moderator` 或 `operator`）：可审核举报。
+pub struct Moderator(pub UserRow);
+
+/// 运营（仅 `operator`）：可修改用户角色。
+pub struct Operator(pub UserRow);
+
+impl FromRequestParts<AppState> for Moderator {
+    type Rejection = ApiError;
+
+    async fn from_request_parts(
+        parts: &mut Parts,
+        state: &AppState,
+    ) -> Result<Self, Self::Rejection> {
+        let AuthUser(user) = AuthUser::from_request_parts(parts, state).await?;
+        if user.role.can_moderate() {
+            Ok(Moderator(user))
+        } else {
+            Err(ApiError::Forbidden)
+        }
+    }
+}
+
+impl FromRequestParts<AppState> for Operator {
+    type Rejection = ApiError;
+
+    async fn from_request_parts(
+        parts: &mut Parts,
+        state: &AppState,
+    ) -> Result<Self, Self::Rejection> {
+        let AuthUser(user) = AuthUser::from_request_parts(parts, state).await?;
+        if user.role == UserRole::Operator {
+            Ok(Operator(user))
+        } else {
+            Err(ApiError::Forbidden)
         }
     }
 }

@@ -355,10 +355,12 @@ HTTP 方法 / 路径 → 模块 → 权限（guest 可读 / member 才能写）�
 | `PATCH /comments/{id}` | comments | member | 作者编辑 1–200 字，写 `editedAt`；他人 403（v3） |
 | `PUT /comments/{id}/like` | comments | member | 幂等点赞切换，返回 `{liked}`（v3） |
 | `POST /comments/{id}/reports` | reports | member | 举报评论，重复 pending → `409 already_reported`（v3） |
+| `POST /works/{id}/reports` | reports | member | 举报作品（v4） |
 | `POST /works/{id}/unpublish` | works | member | published → draft，`publishedAt` 置空；非已发布 `409 not_published`（v3） |
 | `DELETE /works/{id}` | works | member | 软删除，之后任何读取 404（v3） |
 | `GET /moderation/reports` | reports | operator | 举报列表，`X-Moderator-Token` 鉴权（v3） |
-| `POST /moderation/reports/{id}/resolve` | reports | operator | `dismiss` / `delete_comment`；重复处理 `409 already_resolved`（v3） |
+| `POST /moderation/reports/{id}/resolve` | reports | moderator/operator | `dismiss` / `delete_comment` / `delete_work`；重复处理 `409 already_resolved`（v3/v4） |
+| `PATCH /moderation/users/{id}/role` | moderation | operator | 修改角色，不能改自己（v4） |
 | `GET /users/{id}` | reactions | guest | 前 20 徽章 + `totalBadges` + `connected` + `alreadyReacted` |
 | `POST /users/{id}/reactions` | reactions | member | upsert 三档；双向 feel/want 时写连接，返回 `{connected}` |
 | `GET /badges/{grantId}` | badges | guest | grant + rule + 证据作品 + 快照 |
@@ -508,8 +510,8 @@ PATCH /me { nickname, avatarColor }
 
 - 举报对象目前只有评论（`target_type = 'comment'`）；同一用户对同一评论只允许一条 `pending` 举报，
   由部分唯一索引兜底，重复提交返回 `409 already_reported`。
-- 审核身份不是用户角色，而是运营令牌：`MODERATOR_TOKEN` 配置 + `X-Moderator-Token` 请求头；
-  未配置时审核接口整体 403（功能关闭），配置后令牌不匹配返回 401。
+- 审核身份基于用户角色（v4）：`moderator` 与 `operator` 都能审核；`operator` 还能改角色。
+  角色通过 `PATCH /moderation/users/{id}/role` 管理，运营账号由 `OPERATOR_PHONES` 在登录时提升。
 - 处理决定：`dismiss`（忽略，状态 `dismissed`）或 `delete_comment`（删除被举报评论，级联删除回复，
   状态 `resolved`）；处理写入 `reviewedAt` 与可选 `note`，重复处理返回 `409 already_resolved`。
 - 运营删除评论会按明细回填评论计数，避免 `commentCount` / `repliesReceived` 漂移。
@@ -549,7 +551,8 @@ POST /works/{id}/publish  → draft → published，写 published_at；重复发
 2. 资源级鉴权在服务层：删除评论校验 `author_id`，不足 → 403；不得依赖前端隐藏按钮。
 3. 隐私：游客读接口不返回收藏/点赞明细；草稿对非作者返回 404（不暴露存在性）。
 4. token 只存哈希；日志不打印 token、手机号（脱敏为 `138****0000`）。
-5. 所有鉴权失败统一错误体；`moderator / owner / operator` 在 v2 引入，v1 代码预留 `403` 分支，不在路由暴露。
+5. 所有鉴权失败统一错误体。角色体系在 v4 落地：`users.role` 为 `member / moderator / operator`，
+   `moderator` 与 `operator` 可审核举报，`operator` 可改角色；运营账号由 `OPERATOR_PHONES` 登录时提升。
 6. 无跨域需求（同源部署），CORS 默认关闭；如接管理后台再按来源白名单开启。
 
 ## 8. 配置、迁移与运维

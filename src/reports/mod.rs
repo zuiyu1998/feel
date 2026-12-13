@@ -70,6 +70,38 @@ pub async fn create_comment_report(
     Ok(row.into())
 }
 
+/// 举报作品（契约 v4.0）：同一用户对同一作品只允许一条 pending。
+pub async fn create_work_report(
+    pool: &PgPool,
+    reporter_id: &str,
+    work_id: &str,
+    reason: &str,
+) -> Result<Report, ApiError> {
+    let reason = validate_reason(reason)?;
+    crate::works::ensure_exists(pool, work_id).await?;
+
+    let id = format!("r_{}", uuid::Uuid::new_v4().simple());
+    let result = sqlx::query(
+        "INSERT INTO reports (id, reporter_id, target_type, target_id, reason) \
+         VALUES ($1, $2, 'work', $3, $4)",
+    )
+    .bind(&id)
+    .bind(reporter_id)
+    .bind(work_id)
+    .bind(&reason)
+    .execute(pool)
+    .await;
+
+    match result {
+        Ok(_) => {}
+        Err(error) if is_unique_violation(&error) => return Err(ApiError::AlreadyReported),
+        Err(error) => return Err(ApiError::Db(error)),
+    }
+
+    let row = find(pool, &id).await?.ok_or(ApiError::NotFound)?;
+    Ok(row.into())
+}
+
 /// 运营列表：按状态过滤，创建时间倒序（keyset 分页）。
 pub async fn list(
     pool: &PgPool,
@@ -116,10 +148,10 @@ pub async fn resolve(
 ) -> Result<Report, ApiError> {
     let status = match decision {
         "dismiss" => ReportStatus::Dismissed,
-        "delete_comment" => ReportStatus::Resolved,
+        "delete_comment" | "delete_work" => ReportStatus::Resolved,
         _ => {
             return Err(ApiError::Invalid(
-                "decision 只能是 dismiss / delete_comment",
+                "decision 只能是 dismiss / delete_comment / delete_work",
             ));
         }
     };
@@ -141,8 +173,21 @@ pub async fn resolve(
         return Err(ApiError::AlreadyResolved);
     }
 
-    if decision == "delete_comment" {
-        crate::comments::remove_for_moderation_in_tx(&mut tx, &report.target_id).await?;
+    // 决定必须与举报对象匹配
+    match (decision, report.target_type.as_str()) {
+        ("delete_comment", "comment") => {
+            crate::comments::remove_for_moderation_in_tx(&mut tx, &report.target_id).await?;
+        }
+        ("delete_work", "work") => {
+            crate::works::soft_delete_in_tx(&mut tx, &report.target_id).await?;
+        }
+        ("delete_comment", _) => {
+            return Err(ApiError::Invalid("举报对象不是评论，不能用 delete_comment"));
+        }
+        ("delete_work", _) => {
+            return Err(ApiError::Invalid("举报对象不是作品，不能用 delete_work"));
+        }
+        _ => {}
     }
 
     sqlx::query("UPDATE reports SET status = $2, reviewed_at = now(), note = $3 WHERE id = $1")

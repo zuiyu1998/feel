@@ -1,48 +1,22 @@
-//! 运营（举报审核）HTTP handler：使用 `X-Moderator-Token` 鉴权（契约 v3.0）。
+//! 运营（举报审核与角色管理）HTTP handler：基于用户角色鉴权（契约 v4.0）。
 
 use axum::Json;
-use axum::extract::{FromRequestParts, RawQuery, State};
-use axum::http::request::Parts;
+use axum::extract::{RawQuery, State};
 
 use crate::api::ApiJson;
 use crate::api::AppState;
 use crate::api::PathId;
 use crate::api::cursor::{page_from_pairs, parse_query, query_value};
-use crate::api::dto::{Report, ReportStatus, ResolveReportRequest};
+use crate::api::dto::{ChangeRoleRequest, Report, ReportStatus, ResolveReportRequest, User};
+use crate::auth::{Moderator, Operator};
 use crate::error::ApiError;
 use crate::reports;
-
-/// 运营身份：校验 `X-Moderator-Token`。
-///
-/// - 服务端未配置 `MODERATOR_TOKEN`：接口整体不可用（403）；
-/// - 请求头缺失或不匹配：401。
-pub struct Moderator;
-
-impl FromRequestParts<AppState> for Moderator {
-    type Rejection = ApiError;
-
-    async fn from_request_parts(
-        parts: &mut Parts,
-        state: &AppState,
-    ) -> Result<Self, Self::Rejection> {
-        let Some(expected) = state.config.moderator_token.as_deref() else {
-            return Err(ApiError::Forbidden);
-        };
-        let provided = parts
-            .headers
-            .get("x-moderator-token")
-            .and_then(|value| value.to_str().ok());
-        match provided {
-            Some(value) if value == expected => Ok(Moderator),
-            _ => Err(ApiError::Unauthorized),
-        }
-    }
-}
+use crate::users::{self, UserRole};
 
 /// `GET /moderation/reports?status=&limit=&cursor=`
 pub async fn list_reports(
     State(state): State<AppState>,
-    _moderator: Moderator,
+    Moderator(_user): Moderator,
     RawQuery(raw): RawQuery,
 ) -> Result<Json<Vec<Report>>, ApiError> {
     let pairs = parse_query(raw.as_deref());
@@ -83,11 +57,31 @@ pub async fn list_reports(
 /// `POST /moderation/reports/{id}/resolve`
 pub async fn resolve_report(
     State(state): State<AppState>,
-    _moderator: Moderator,
+    Moderator(_user): Moderator,
     PathId(id): PathId,
     ApiJson(request): ApiJson<ResolveReportRequest>,
 ) -> Result<Json<Report>, ApiError> {
     let report =
         reports::resolve(&state.pool, &id, &request.decision, request.note.as_deref()).await?;
     Ok(Json(report))
+}
+
+/// `PATCH /moderation/users/{id}/role`（仅 operator）
+pub async fn change_role(
+    State(state): State<AppState>,
+    Operator(operator): Operator,
+    PathId(id): PathId,
+    ApiJson(request): ApiJson<ChangeRoleRequest>,
+) -> Result<Json<User>, ApiError> {
+    if id == operator.id {
+        return Err(ApiError::Invalid("不能修改自己的角色"));
+    }
+    let role = UserRole::parse(&request.role).ok_or(ApiError::Invalid(
+        "role 只能是 member / moderator / operator",
+    ))?;
+
+    let user = users::set_role(&state.pool, &id, role)
+        .await?
+        .ok_or(ApiError::NotFound)?;
+    Ok(Json(user.into_dto()))
 }

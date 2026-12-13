@@ -445,6 +445,14 @@ pub async fn demo_dataset(pool: &PgPool) -> Result<(), sqlx::Error> {
         .await?;
     }
 
+    // 演示角色：u1 运营、u2 社区管理员
+    sqlx::query("UPDATE users SET role = 'operator' WHERE id = 'u1'")
+        .execute(&mut *tx)
+        .await?;
+    sqlx::query("UPDATE users SET role = 'moderator' WHERE id = 'u2'")
+        .execute(&mut *tx)
+        .await?;
+
     for work in DEMO_WORKS {
         let published_at = work.published_ago.map(|ago| now - ago);
         sqlx::query(

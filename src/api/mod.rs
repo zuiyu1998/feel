@@ -9,7 +9,7 @@ use axum::http::request::Parts;
 use axum::http::{HeaderMap, HeaderValue, StatusCode};
 use axum::middleware::Next;
 use axum::response::{IntoResponse, Response};
-use axum::routing::{delete, get, post, put};
+use axum::routing::{delete, get, patch, post, put};
 use axum::{Json, Router};
 use serde::de::DeserializeOwned;
 use sqlx::PgPool;
@@ -81,6 +81,7 @@ pub fn router(state: AppState) -> Router {
         )
         .route("/works/{id}/publish", post(works_handler::publish_work))
         .route("/works/{id}/unpublish", post(works_handler::unpublish_work))
+        .route("/works/{id}/reports", post(works_handler::report_work))
         .route("/works/{id}/views", post(works_handler::record_view))
         .route("/works/{id}/save", put(works_handler::toggle_save))
         .route("/works/{id}/like", put(works_handler::toggle_like))
@@ -104,6 +105,10 @@ pub fn router(state: AppState) -> Router {
         .route(
             "/moderation/reports/{id}/resolve",
             post(reports_handler::resolve_report),
+        )
+        .route(
+            "/moderation/users/{id}/role",
+            patch(reports_handler::change_role),
         )
         .route("/activity", get(activity_handler::feed));
 
@@ -306,7 +311,16 @@ async fn login(
         return Err(ApiError::InvalidCode);
     }
 
-    let user = users::find_or_create_by_phone(&state.pool, &phone).await?;
+    let mut user = users::find_or_create_by_phone(&state.pool, &phone).await?;
+    if state
+        .config
+        .operator_phones
+        .iter()
+        .any(|value| value == &phone)
+        && user.role != users::UserRole::Operator
+    {
+        user = users::promote_to_operator(&state.pool, &user.id).await?;
+    }
     let token = auth::issue_token(&state.pool, &user.id, state.config.token_ttl_days).await?;
 
     Ok(Json(Session {

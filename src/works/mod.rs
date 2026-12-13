@@ -390,6 +390,7 @@ pub async fn community_members(
     sqlx::query_as::<_, MemberRow>(
         "SELECT u.id, u.nickname, u.initial, u.avatar_color, u.community_id, \
                 u.last_active_at, u.comment_count, u.replies_received, u.nickname_changed_at, \
+                u.role, \
                 (SELECT count(*) FROM grants g WHERE g.user_id = u.id) AS badge_count \
          FROM users u \
          WHERE ($1::text IS NULL OR u.id <> $1) \
@@ -647,6 +648,26 @@ pub async fn unpublish(pool: &PgPool, work_id: &str, user_id: &str) -> Result<Wo
     .await?;
 
     find_work(pool, work_id).await?.ok_or(ApiError::NotFound)
+}
+
+/// 作品是否存在（未删除）。
+pub async fn ensure_exists(pool: &PgPool, work_id: &str) -> Result<(), ApiError> {
+    find_work(pool, work_id)
+        .await?
+        .map(|_| ())
+        .ok_or(ApiError::NotFound)
+}
+
+/// 在给定连接/事务内软删除作品（举报审核使用）。
+pub async fn soft_delete_in_tx(
+    conn: &mut sqlx::PgConnection,
+    work_id: &str,
+) -> Result<(), sqlx::Error> {
+    sqlx::query("UPDATE works SET deleted_at = now(), updated_at = now() WHERE id = $1")
+        .bind(work_id)
+        .execute(conn)
+        .await?;
+    Ok(())
 }
 
 /// 软删除自己的作品：之后任何读取都 404（契约 v3.0）。

@@ -22,6 +22,7 @@ pub struct User {
     pub replies_received: i32,
     #[serde(with = "ts::option")]
     pub nickname_changed_at: Option<OffsetDateTime>,
+    pub role: crate::users::UserRole,
 }
 
 impl From<UserRow> for User {
@@ -36,6 +37,7 @@ impl From<UserRow> for User {
             comment_count: row.comment_count,
             replies_received: row.replies_received,
             nickname_changed_at: row.nickname_changed_at,
+            role: row.role,
         }
     }
 }
@@ -218,6 +220,13 @@ pub struct Comment {
 pub struct CommentThread {
     pub comment: Comment,
     pub replies: Vec<Comment>,
+}
+
+/// `PATCH /moderation/users/{id}/role` 请求体（契约 v4.0）。
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ChangeRoleRequest {
+    pub role: String,
 }
 
 /// `PATCH /comments/{id}` 请求体（契约 v3.0）。

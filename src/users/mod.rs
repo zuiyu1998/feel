@@ -18,7 +18,32 @@ pub const AVATAR_COLORS: [&str; 8] = [
 ];
 
 const COLUMNS: &str = "id, nickname, initial, avatar_color, community_id, last_active_at, \
-                       comment_count, replies_received, nickname_changed_at";
+                       comment_count, replies_received, nickname_changed_at, role";
+
+/// 用户角色（契约 v4.0）。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize, sqlx::Type)]
+#[serde(rename_all = "lowercase")]
+#[sqlx(type_name = "user_role", rename_all = "lowercase")]
+pub enum UserRole {
+    Member,
+    Moderator,
+    Operator,
+}
+
+impl UserRole {
+    pub fn parse(value: &str) -> Option<Self> {
+        match value {
+            "member" => Some(Self::Member),
+            "moderator" => Some(Self::Moderator),
+            "operator" => Some(Self::Operator),
+            _ => None,
+        }
+    }
+
+    pub fn can_moderate(self) -> bool {
+        matches!(self, Self::Moderator | Self::Operator)
+    }
+}
 
 #[derive(Debug, Clone, FromRow)]
 pub struct UserRow {
@@ -31,6 +56,7 @@ pub struct UserRow {
     pub comment_count: i32,
     pub replies_received: i32,
     pub nickname_changed_at: Option<OffsetDateTime>,
+    pub role: UserRole,
 }
 
 impl UserRow {
@@ -49,7 +75,8 @@ pub async fn find_by_id(pool: &PgPool, id: &str) -> Result<Option<UserRow>, sqlx
 
 pub async fn find_by_phone(pool: &PgPool, phone: &str) -> Result<Option<UserRow>, sqlx::Error> {
     let sql = "SELECT u.id, u.nickname, u.initial, u.avatar_color, u.community_id, \
-                      u.last_active_at, u.comment_count, u.replies_received, u.nickname_changed_at \
+                      u.last_active_at, u.comment_count, u.replies_received, u.nickname_changed_at, \
+                      u.role \
                FROM users u JOIN user_identities i ON i.user_id = u.id \
                WHERE i.phone = $1";
     sqlx::query_as::<_, UserRow>(sql)
@@ -184,6 +211,31 @@ pub const NICKNAME_MIN_CHARS: usize = 2;
 pub const NICKNAME_MAX_CHARS: usize = 20;
 /// 昵称修改冷却期（天）。
 pub const NICKNAME_COOLDOWN_DAYS: i64 = 30;
+
+/// 把用户提升为 `operator`（登录时按 `OPERATOR_PHONES` 引导）。
+pub async fn promote_to_operator(pool: &PgPool, user_id: &str) -> Result<UserRow, sqlx::Error> {
+    sqlx::query("UPDATE users SET role = 'operator' WHERE id = $1 AND role <> 'operator'")
+        .bind(user_id)
+        .execute(pool)
+        .await?;
+    find_by_id(pool, user_id)
+        .await?
+        .ok_or(sqlx::Error::RowNotFound)
+}
+
+/// 设置用户角色（仅 operator 可调用，路由层已校验）。
+pub async fn set_role(
+    pool: &PgPool,
+    user_id: &str,
+    role: UserRole,
+) -> Result<Option<UserRow>, sqlx::Error> {
+    sqlx::query("UPDATE users SET role = $2 WHERE id = $1")
+        .bind(user_id)
+        .bind(role)
+        .execute(pool)
+        .await?;
+    find_by_id(pool, user_id).await
+}
 
 /// 资料编辑：昵称 2–20 字、全局唯一、30 天内只能改一次（system-design.md §5.9）。
 ///
