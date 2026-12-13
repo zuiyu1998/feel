@@ -203,6 +203,10 @@ pub struct Comment {
     pub reply_to_user_id: Option<String>,
     pub reply_to_nickname: Option<String>,
     pub body: String,
+    pub likes: i32,
+    pub liked: bool,
+    #[serde(with = "ts::option")]
+    pub edited_at: Option<OffsetDateTime>,
     #[serde(with = "ts")]
     pub created_at: OffsetDateTime,
     pub author: User,
@@ -214,6 +218,62 @@ pub struct Comment {
 pub struct CommentThread {
     pub comment: Comment,
     pub replies: Vec<Comment>,
+}
+
+/// `PATCH /comments/{id}` 请求体（契约 v3.0）。
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct UpdateCommentRequest {
+    pub body: String,
+}
+
+/// `PUT /comments/{id}/like` 响应。
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CommentLikeState {
+    pub liked: bool,
+}
+
+/// `POST /comments/{id}/reports` 请求体。
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CreateReportRequest {
+    pub reason: String,
+}
+
+/// `#/components/schemas/Report.status`
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, sqlx::Type)]
+#[serde(rename_all = "lowercase")]
+#[sqlx(type_name = "report_status", rename_all = "lowercase")]
+pub enum ReportStatus {
+    Pending,
+    Resolved,
+    Dismissed,
+}
+
+/// `#/components/schemas/Report`
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Report {
+    pub id: String,
+    pub target_type: String,
+    pub target_id: String,
+    pub reason: String,
+    pub status: ReportStatus,
+    #[serde(with = "ts")]
+    pub created_at: OffsetDateTime,
+    #[serde(with = "ts::option")]
+    pub reviewed_at: Option<OffsetDateTime>,
+    pub note: Option<String>,
+}
+
+/// `POST /moderation/reports/{id}/resolve` 请求体。
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ResolveReportRequest {
+    pub decision: String,
+    #[serde(default)]
+    pub note: Option<String>,
 }
 
 /// `POST /works/{id}/comments` 请求体（契约只强制 `body`）。

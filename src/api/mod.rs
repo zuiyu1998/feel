@@ -22,6 +22,7 @@ use crate::comments::handler as comments_handler;
 use crate::config::Config;
 use crate::error::ApiError;
 use crate::reactions::handler as reactions_handler;
+use crate::reports::handler as reports_handler;
 use crate::users;
 use crate::users::handler as users_handler;
 use crate::works::handler as works_handler;
@@ -74,9 +75,12 @@ pub fn router(state: AppState) -> Router {
         .route("/works", post(works_handler::create_work))
         .route(
             "/works/{id}",
-            get(works_handler::get_work).patch(works_handler::update_work),
+            get(works_handler::get_work)
+                .patch(works_handler::update_work)
+                .delete(works_handler::delete_work),
         )
         .route("/works/{id}/publish", post(works_handler::publish_work))
+        .route("/works/{id}/unpublish", post(works_handler::unpublish_work))
         .route("/works/{id}/views", post(works_handler::record_view))
         .route("/works/{id}/save", put(works_handler::toggle_save))
         .route("/works/{id}/like", put(works_handler::toggle_like))
@@ -84,7 +88,23 @@ pub fn router(state: AppState) -> Router {
             "/works/{id}/comments",
             get(comments_handler::list_comments).post(comments_handler::add_comment),
         )
-        .route("/comments/{id}", delete(comments_handler::delete_comment))
+        .route(
+            "/comments/{id}",
+            delete(comments_handler::delete_comment).patch(comments_handler::update_comment),
+        )
+        .route(
+            "/comments/{id}/like",
+            put(comments_handler::toggle_comment_like),
+        )
+        .route(
+            "/comments/{id}/reports",
+            post(comments_handler::report_comment),
+        )
+        .route("/moderation/reports", get(reports_handler::list_reports))
+        .route(
+            "/moderation/reports/{id}/resolve",
+            post(reports_handler::resolve_report),
+        )
         .route("/activity", get(activity_handler::feed));
 
     // `/dev/*` 双重开关：debug 构建或显式 `--features dev-api` 编译，且运行期开启。

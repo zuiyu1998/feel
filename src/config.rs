@@ -20,6 +20,8 @@ pub struct Config {
     pub rate_limit_per_minute: u32,
     /// UV 日界时区偏移（分钟），例如 +08:00 = 480；默认 0（UTC）。
     pub uv_day_offset_minutes: i32,
+    /// 运营后台令牌（`X-Moderator-Token`）；未配置则举报审核接口不可用。
+    pub moderator_token: Option<String>,
 }
 
 #[derive(Debug, thiserror::Error)]
@@ -100,6 +102,10 @@ impl Config {
             None => 120,
         };
 
+        let moderator_token = get("MODERATOR_TOKEN")
+            .map(|value| value.trim().to_owned())
+            .filter(|value| !value.is_empty());
+
         let uv_day_offset_minutes = match get("UV_DAY_TZ") {
             Some(value) => parse_utc_offset(&value).ok_or(ConfigError::Invalid {
                 name: "UV_DAY_TZ",
@@ -118,6 +124,7 @@ impl Config {
             badge_dispatch_at,
             rate_limit_per_minute,
             uv_day_offset_minutes,
+            moderator_token,
         })
     }
 }

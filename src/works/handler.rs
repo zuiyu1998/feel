@@ -55,6 +55,26 @@ pub async fn update_work(
     Ok(Json(work.into()))
 }
 
+/// `POST /works/{id}/unpublish`：下架自己的作品（契约 v3.0）。
+pub async fn unpublish_work(
+    State(state): State<AppState>,
+    PathId(id): PathId,
+    AuthUser(user): AuthUser,
+) -> Result<Json<Work>, ApiError> {
+    let work = works::unpublish(&state.pool, &id, &user.id).await?;
+    Ok(Json(work.into()))
+}
+
+/// `DELETE /works/{id}`：软删除自己的作品（契约 v3.0）。
+pub async fn delete_work(
+    State(state): State<AppState>,
+    PathId(id): PathId,
+    AuthUser(user): AuthUser,
+) -> Result<StatusCode, ApiError> {
+    works::delete(&state.pool, &id, &user.id).await?;
+    Ok(StatusCode::NO_CONTENT)
+}
+
 /// `POST /works/{id}/publish`：发布自己的草稿（契约 v1.2）。
 pub async fn publish_work(
     State(state): State<AppState>,

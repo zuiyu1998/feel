@@ -14,6 +14,7 @@ pub mod dev;
 pub mod error;
 pub mod jobs;
 pub mod reactions;
+pub mod reports;
 pub mod seed;
 pub mod users;
 pub mod works;

@@ -139,7 +139,7 @@ impl From<MemberRow> for CommunityMember {
 }
 
 pub async fn find_work(pool: &PgPool, id: &str) -> Result<Option<WorkRow>, sqlx::Error> {
-    sqlx::query_as::<_, WorkRow>("SELECT * FROM works WHERE id = $1")
+    sqlx::query_as::<_, WorkRow>("SELECT * FROM works WHERE id = $1 AND deleted_at IS NULL")
         .bind(id)
         .fetch_optional(pool)
         .await
@@ -255,7 +255,7 @@ pub async fn published_works(
                 COALESCE(s.saved_by, 0) AS saved_by, \
                 COALESCE(s.likes, 0) AS likes \
          FROM works w LEFT JOIN article_stats s ON s.article_id = w.id \
-         WHERE w.status = 'published' \
+         WHERE w.status = 'published' AND w.deleted_at IS NULL \
            AND ($1::timestamptz IS NULL OR (w.published_at, w.id) < ($1, $2::text)) \
          ORDER BY w.published_at DESC, w.id DESC \
          LIMIT $3",
@@ -273,7 +273,7 @@ pub async fn cursor_time_published(
     work_id: &str,
 ) -> Result<Option<OffsetDateTime>, sqlx::Error> {
     sqlx::query_scalar::<_, OffsetDateTime>(
-        "SELECT published_at FROM works WHERE id = $1 AND status = 'published'",
+        "SELECT published_at FROM works WHERE id = $1 AND status = 'published' AND deleted_at IS NULL",
     )
     .bind(work_id)
     .fetch_optional(pool)
@@ -292,7 +292,7 @@ pub async fn recommended_works(
                 COALESCE(s.likes, 0) AS likes \
          FROM works w \
          LEFT JOIN article_stats s ON s.article_id = w.id \
-         WHERE w.status = 'published' \
+         WHERE w.status = 'published' AND w.deleted_at IS NULL \
          ORDER BY COALESCE(s.unique_views, 0) + COALESCE(s.saved_by, 0) * 5 DESC, \
                   w.published_at DESC, w.id \
          LIMIT $1",
@@ -348,7 +348,7 @@ pub async fn my_works(
                 COALESCE(s.saved_by, 0) AS saved_by, \
                 COALESCE(s.likes, 0) AS likes \
          FROM works w LEFT JOIN article_stats s ON s.article_id = w.id \
-         WHERE w.author_id = $1 AND {filter} \
+         WHERE w.author_id = $1 AND w.deleted_at IS NULL AND {filter} \
            AND ($2::timestamptz IS NULL OR ({sort}, w.id) < ($2, $3::text)) \
          ORDER BY {sort} DESC, w.id DESC \
          LIMIT $4"
@@ -371,8 +371,9 @@ pub async fn cursor_time_mine(
     status: MyWorksStatus,
 ) -> Result<Option<OffsetDateTime>, sqlx::Error> {
     let (filter, sort) = status.parts();
-    let sql =
-        format!("SELECT {sort} FROM works w WHERE w.id = $1 AND w.author_id = $2 AND {filter}");
+    let sql = format!(
+        "SELECT {sort} FROM works w WHERE w.id = $1 AND w.author_id = $2 AND w.deleted_at IS NULL AND {filter}"
+    );
     sqlx::query_scalar::<_, OffsetDateTime>(&sql)
         .bind(work_id)
         .bind(user_id)
@@ -625,6 +626,41 @@ pub async fn update_draft(
     .await?;
 
     find_work(pool, work_id).await?.ok_or(ApiError::NotFound)
+}
+
+/// 下架自己的作品：published → draft，`publishedAt` 置空（契约 v3.0）。
+pub async fn unpublish(pool: &PgPool, work_id: &str, user_id: &str) -> Result<WorkRow, ApiError> {
+    let work = find_work(pool, work_id).await?.ok_or(ApiError::NotFound)?;
+    if work.author_id != user_id {
+        return Err(ApiError::NotFound);
+    }
+    if work.status != WorkStatus::Published {
+        return Err(ApiError::NotPublished);
+    }
+
+    sqlx::query(
+        "UPDATE works SET status = 'draft', published_at = NULL, updated_at = now() \
+         WHERE id = $1",
+    )
+    .bind(work_id)
+    .execute(pool)
+    .await?;
+
+    find_work(pool, work_id).await?.ok_or(ApiError::NotFound)
+}
+
+/// 软删除自己的作品：之后任何读取都 404（契约 v3.0）。
+pub async fn delete(pool: &PgPool, work_id: &str, user_id: &str) -> Result<(), ApiError> {
+    let work = find_work(pool, work_id).await?.ok_or(ApiError::NotFound)?;
+    if work.author_id != user_id {
+        return Err(ApiError::NotFound);
+    }
+
+    sqlx::query("UPDATE works SET deleted_at = now(), updated_at = now() WHERE id = $1")
+        .bind(work_id)
+        .execute(pool)
+        .await?;
+    Ok(())
 }
 
 /// 发布自己的草稿；重复发布返回 `409 already_published`。

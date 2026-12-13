@@ -4,7 +4,7 @@ Feel 社区服务端（Rust）。接口以 [docs/feel-contracts](docs/feel-contr
 
 ## 当前进度
 
-M1–M6 + P0/P1 + v2 已完成：契约 v2.0 的 25 个路径 / 28 个操作全部实现，列表改用 WorkSummary（摘要 + 统计）。
+M1–M6 + P0/P1 + v2 + v3 已完成：契约 v3.0 的 30 个路径 / 35 个操作全部实现（含举报审核）。
 
 | 端点 | 说明 |
 | --- | --- |
@@ -19,6 +19,10 @@ M1–M6 + P0/P1 + v2 已完成：契约 v2.0 的 25 个路径 / 28 个操作全�
 | `POST /api/v1/works` | 创建草稿（标题 1–100 字、正文 ≤20000 字、视频需时长） |
 | `PATCH /api/v1/works/{id}` | 编辑自己的草稿；已发布返回 409 `work_locked` |
 | `POST /api/v1/works/{id}/publish` | 发布草稿；重复发布 409 `already_published` |
+| `POST /api/v1/works/{id}/unpublish` | 下架（published → draft，`publishedAt` 置空） |
+| `DELETE /api/v1/works/{id}` | 软删除自己的作品，之后任何读取都 404 |
+| `GET /api/v1/moderation/reports` | 举报列表（`X-Moderator-Token`，`?status&limit&cursor`） |
+| `POST /api/v1/moderation/reports/{id}/resolve` | 处理举报：`dismiss` 或 `delete_comment` |
 | `POST /api/v1/works/{id}/views` | 记录阅读：总阅读 +1，UV 同账号同天只计一次 |
 | `PUT /api/v1/works/{id}/save` | 收藏幂等切换（需登录） |
 | `PUT /api/v1/works/{id}/like` | 点赞幂等切换，游客 401 `like_requires_login` |
@@ -26,6 +30,9 @@ M1–M6 + P0/P1 + v2 已完成：契约 v2.0 的 25 个路径 / 28 个操作全�
 | `GET /api/v1/works/{id}/comments` | 评论：一级倒序 + 回复正序，游客可读；`?limit&cursor` 分页 |
 | `POST /api/v1/works/{id}/comments` | 发表评论 / 回复（1–200 字；回复的回复归一到一级评论） |
 | `DELETE /api/v1/comments/{id}` | 删除自己的评论；一级评论级联删除回复 |
+| `PATCH /api/v1/comments/{id}` | 编辑自己的评论（1–200 字，写入 `editedAt`） |
+| `PUT /api/v1/comments/{id}/like` | 评论点赞幂等切换，返回 `{ liked }` |
+| `POST /api/v1/comments/{id}/reports` | 举报评论（同用户同评论仅一条待处理，409） |
 | `GET /api/v1/me` | 我的主页：资料 + 徽章预览（前 3）/ 墙（前 20）+ 统计 |
 | `PATCH /api/v1/me` | 编辑资料：昵称 2–20、唯一、30 天限改一次；头像 8 色 |
 | `GET /api/v1/users/{id}` | 第一印象：前 20 徽章 + 连接/反馈状态，游客可读 |
@@ -57,6 +64,7 @@ M1–M6 + P0/P1 + v2 已完成：契约 v2.0 的 25 个路径 / 28 个操作全�
 | `BADGE_DISPATCH_AT` | | `03:00` | T+1 派发时刻（UTC，`HH:MM`） |
 | `RATE_LIMIT_PER_MINUTE` | | `120` | 每 token/IP 每分钟请求上限；`0` 关闭限流 |
 | `UV_DAY_TZ` | | `UTC` | UV 归日时区（固定偏移，如 `+08:00`） |
+| `MODERATOR_TOKEN` | | 空 | 运营后台令牌（`X-Moderator-Token`）；不配则举报审核接口 403 |
 | `ENABLE_DEV_API` | | `false` | `/dev/*` 演示接口开关（M6 接入） |
 | `RUST_LOG` | | `info,feel=debug` | 日志级别 |
 
@@ -129,11 +137,11 @@ cargo test
 
 未设置 `TEST_DATABASE_URL` 时集成测试打印提示并跳过。
 
-当前：34 个单元测试 + 72 个集成测试（`tests/m1.rs`~`m6.rs`、`publish.rs`、`p1.rs`、`v2.rs`），`cargo clippy --all-targets` 无告警。
+当前：34 个单元测试 + 80 个集成测试（`tests/m1.rs`~`m6.rs`、`publish.rs`、`p1.rs`、`v2.rs`、`v3.rs`），`cargo clippy --all-targets` 无告警。
 
 ## 契约测试（schemathesis）
 
-契约子模块 `docs/feel-contracts` 已包含 v2.0.0（commit `0cd9625`），直接对仓库里的 `openapi.yaml` 跑：
+契约子模块 `docs/feel-contracts` 已包含 v3.0.0（commit `dd93ae1`），直接对仓库里的 `openapi.yaml` 跑：
 
 ```sh
 cargo run -- seed
@@ -186,6 +194,7 @@ tests/m6.rs        # 动态流（相关人 / 排序 / 上限）与 dev 接口
 tests/publish.rs   # 发布链路（创建草稿 / 编辑 / 发布 / 限流）
 tests/p1.rs        # 草稿列表 / keyset 分页 / 计数核对 / UV 日界
 tests/v2.rs        # WorkSummary（列表摘要 + 统计）
+tests/v3.rs        # 评论点赞/编辑/举报、作品下架/删除、举报审核
 Dockerfile         # 多阶段构建（依赖层缓存、非 root、健康检查）
 compose.yaml       # app + postgres 一键部署
 scripts/           # 契约测试入口（sh / ps1）

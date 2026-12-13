@@ -2,7 +2,7 @@
 //!
 //! 规则见契约 `business-rules.md §4` 与设计文档 §5.4。
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 use sqlx::postgres::PgConnection;
 use sqlx::{FromRow, PgPool};
@@ -26,6 +26,8 @@ pub struct CommentRow {
     pub reply_to_user_id: Option<String>,
     pub reply_to_nickname: Option<String>,
     pub body: String,
+    pub likes: i32,
+    pub edited_at: Option<OffsetDateTime>,
     pub created_at: OffsetDateTime,
 }
 
@@ -38,7 +40,7 @@ struct ParentRow {
     nickname: String,
 }
 
-fn to_dto(row: &CommentRow, author: &UserRow) -> Comment {
+fn to_dto(row: &CommentRow, author: &UserRow, liked: bool) -> Comment {
     Comment {
         id: row.id.clone(),
         article_id: row.work_id.clone(),
@@ -47,6 +49,9 @@ fn to_dto(row: &CommentRow, author: &UserRow) -> Comment {
         reply_to_user_id: row.reply_to_user_id.clone(),
         reply_to_nickname: row.reply_to_nickname.clone(),
         body: row.body.clone(),
+        likes: row.likes,
+        liked,
+        edited_at: row.edited_at,
         created_at: row.created_at,
         author: author.clone().into_dto(),
     }
@@ -58,6 +63,7 @@ pub async fn list_threads(
     work_id: &str,
     limit: Option<i64>,
     before: Option<(&OffsetDateTime, &str)>,
+    viewer: Option<&str>,
 ) -> Result<Vec<CommentThread>, sqlx::Error> {
     let (at, id) = match before {
         Some((at, id)) => (Some(*at), Some(id)),
@@ -99,6 +105,26 @@ pub async fn list_threads(
     author_ids.dedup();
     let authors: HashMap<String, UserRow> = users::find_many(pool, &author_ids).await?;
 
+    // 当前用户点赞过的评论
+    let mut liked: HashSet<String> = HashSet::new();
+    if let Some(viewer) = viewer {
+        let ids: Vec<String> = roots
+            .iter()
+            .chain(replies.iter())
+            .map(|comment| comment.id.clone())
+            .collect();
+        if !ids.is_empty() {
+            let rows: Vec<String> = sqlx::query_scalar(
+                "SELECT comment_id FROM comment_likes WHERE user_id = $1 AND comment_id = ANY($2)",
+            )
+            .bind(viewer)
+            .bind(&ids)
+            .fetch_all(pool)
+            .await?;
+            liked = rows.into_iter().collect();
+        }
+    }
+
     let mut threads = Vec::with_capacity(roots.len());
     for root in &roots {
         let author = authors
@@ -111,11 +137,11 @@ pub async fn list_threads(
                 let reply_author = authors
                     .get(&reply.author_id)
                     .ok_or(sqlx::Error::RowNotFound)?;
-                Ok(to_dto(reply, reply_author))
+                Ok(to_dto(reply, reply_author, liked.contains(&reply.id)))
             })
             .collect::<Result<Vec<_>, sqlx::Error>>()?;
         threads.push(CommentThread {
-            comment: to_dto(root, author),
+            comment: to_dto(root, author, liked.contains(&root.id)),
             replies: thread_replies,
         });
     }
@@ -150,21 +176,7 @@ pub async fn create(
     body: &str,
     parent_id: Option<&str>,
 ) -> Result<Comment, ApiError> {
-    let body = body.trim();
-    let length = body.chars().count();
-    if length == 0 {
-        return Err(ApiError::CommentEmpty);
-    }
-    if length > MAX_BODY_CHARS {
-        return Err(ApiError::CommentTooLong);
-    }
-    // 控制字符（含 NUL）无法写入 PostgreSQL text，且不是正常评论内容
-    if body
-        .chars()
-        .any(|c| c.is_control() && !matches!(c, '\n' | '\r' | '\t'))
-    {
-        return Err(ApiError::Invalid("评论包含非法字符"));
-    }
+    let body = validate_body(body)?;
 
     let mut tx = pool.begin().await?;
 
@@ -234,7 +246,7 @@ pub async fn create(
     let author = users::find_by_id(pool, author_id)
         .await?
         .ok_or(ApiError::NotFound)?;
-    Ok(to_dto(&row, &author))
+    Ok(to_dto(&row, &author, false))
 }
 
 /// 删除自己的评论；一级评论级联删除回复。他人评论返回 `403 forbidden`。
@@ -267,6 +279,140 @@ pub async fn delete(pool: &PgPool, comment_id: &str, user_id: &str) -> Result<()
     recount(&mut tx, &affected).await?;
     tx.commit().await?;
     Ok(())
+}
+
+/// 评论正文校验：去空白后 1–200 字，禁止控制字符（NUL 无法写入 PostgreSQL text）。
+fn validate_body(body: &str) -> Result<String, ApiError> {
+    let body = body.trim();
+    let length = body.chars().count();
+    if length == 0 {
+        return Err(ApiError::CommentEmpty);
+    }
+    if length > MAX_BODY_CHARS {
+        return Err(ApiError::CommentTooLong);
+    }
+    if body
+        .chars()
+        .any(|c| c.is_control() && !matches!(c, '\n' | '\r' | '\t'))
+    {
+        return Err(ApiError::Invalid("评论包含非法字符"));
+    }
+    Ok(body.to_owned())
+}
+
+/// 幂等切换评论点赞，返回最新状态。
+pub async fn toggle_like(pool: &PgPool, comment_id: &str, user_id: &str) -> Result<bool, ApiError> {
+    let mut tx = pool.begin().await?;
+
+    let exists = sqlx::query_scalar::<_, i32>("SELECT 1 FROM comments WHERE id = $1 FOR UPDATE")
+        .bind(comment_id)
+        .fetch_optional(&mut *tx)
+        .await?;
+    if exists.is_none() {
+        return Err(ApiError::NotFound);
+    }
+
+    let removed = sqlx::query("DELETE FROM comment_likes WHERE comment_id = $1 AND user_id = $2")
+        .bind(comment_id)
+        .bind(user_id)
+        .execute(&mut *tx)
+        .await?
+        .rows_affected();
+
+    let liked = if removed == 0 {
+        sqlx::query("INSERT INTO comment_likes (comment_id, user_id) VALUES ($1, $2)")
+            .bind(comment_id)
+            .bind(user_id)
+            .execute(&mut *tx)
+            .await?;
+        sqlx::query("UPDATE comments SET likes = likes + 1 WHERE id = $1")
+            .bind(comment_id)
+            .execute(&mut *tx)
+            .await?;
+        true
+    } else {
+        sqlx::query("UPDATE comments SET likes = likes - 1 WHERE id = $1")
+            .bind(comment_id)
+            .execute(&mut *tx)
+            .await?;
+        false
+    };
+
+    tx.commit().await?;
+    Ok(liked)
+}
+
+/// 编辑自己的评论：写入 `editedAt`；他人评论 403。
+pub async fn update_body(
+    pool: &PgPool,
+    comment_id: &str,
+    user_id: &str,
+    body: &str,
+) -> Result<Comment, ApiError> {
+    let body = validate_body(body)?;
+
+    let row = sqlx::query_as::<_, CommentRow>("SELECT * FROM comments WHERE id = $1")
+        .bind(comment_id)
+        .fetch_optional(pool)
+        .await?
+        .ok_or(ApiError::NotFound)?;
+    if row.author_id != user_id {
+        return Err(ApiError::Forbidden);
+    }
+
+    sqlx::query("UPDATE comments SET body = $2, edited_at = now() WHERE id = $1")
+        .bind(comment_id)
+        .bind(&body)
+        .execute(pool)
+        .await?;
+
+    let row = sqlx::query_as::<_, CommentRow>("SELECT * FROM comments WHERE id = $1")
+        .bind(comment_id)
+        .fetch_one(pool)
+        .await?;
+    let author = users::find_by_id(pool, &row.author_id)
+        .await?
+        .ok_or(ApiError::NotFound)?;
+    let liked = sqlx::query_scalar::<_, i32>(
+        "SELECT 1 FROM comment_likes WHERE comment_id = $1 AND user_id = $2",
+    )
+    .bind(comment_id)
+    .bind(user_id)
+    .fetch_optional(pool)
+    .await?
+    .is_some();
+
+    Ok(to_dto(&row, &author, liked))
+}
+
+/// 运营删除评论（无归属校验），计数按明细回填；供举报处理在事务内复用。
+pub async fn remove_for_moderation_in_tx(
+    conn: &mut PgConnection,
+    comment_id: &str,
+) -> Result<(), sqlx::Error> {
+    let affected: Vec<String> = sqlx::query_scalar(
+        "SELECT DISTINCT author_id FROM comments WHERE id = $1 OR parent_id = $1",
+    )
+    .bind(comment_id)
+    .fetch_all(&mut *conn)
+    .await?;
+
+    sqlx::query("DELETE FROM comments WHERE id = $1")
+        .bind(comment_id)
+        .execute(&mut *conn)
+        .await?;
+
+    recount(conn, &affected).await?;
+    Ok(())
+}
+
+/// 举报前确认评论存在（不存在返回 `not_found`）。
+pub async fn ensure_exists(pool: &PgPool, comment_id: &str) -> Result<(), ApiError> {
+    let found = sqlx::query_scalar::<_, i32>("SELECT 1 FROM comments WHERE id = $1")
+        .bind(comment_id)
+        .fetch_optional(pool)
+        .await?;
+    found.map(|_| ()).ok_or(ApiError::NotFound)
 }
 
 /// 按明细回填 `comment_count` / `replies_received`，避免增量维护漂移。

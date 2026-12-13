@@ -36,6 +36,9 @@ services:
       SMS_MOCK_CODE: ${SMS_MOCK_CODE:-123456}
       TOKEN_TTL_DAYS: ${TOKEN_TTL_DAYS:-30}
       ENABLE_DEV_API: ${ENABLE_DEV_API:-false}
+      MODERATOR_TOKEN: ${MODERATOR_TOKEN:-}
+      UV_DAY_TZ: ${UV_DAY_TZ:-UTC}
+      RATE_LIMIT_PER_MINUTE: ${RATE_LIMIT_PER_MINUTE:-120}
     ports:
       - "${FEEL_PORT:-8080}:8080"
     healthcheck:

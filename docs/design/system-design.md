@@ -352,6 +352,13 @@ HTTP 方法 / 路径 → 模块 → 权限（guest 可读 / member 才能写）�
 | `GET /works/{id}/comments` | comments | guest | 一级倒序 + 回复正序，组装 `CommentThread` |
 | `POST /works/{id}/comments` | comments | member | 校验 1–200 字、归一化 `parentId`、写 `replyTo*`、计数 |
 | `DELETE /comments/{id}` | comments | member | 仅作者；一级评论级联删回复 → `204` |
+| `PATCH /comments/{id}` | comments | member | 作者编辑 1–200 字，写 `editedAt`；他人 403（v3） |
+| `PUT /comments/{id}/like` | comments | member | 幂等点赞切换，返回 `{liked}`（v3） |
+| `POST /comments/{id}/reports` | reports | member | 举报评论，重复 pending → `409 already_reported`（v3） |
+| `POST /works/{id}/unpublish` | works | member | published → draft，`publishedAt` 置空；非已发布 `409 not_published`（v3） |
+| `DELETE /works/{id}` | works | member | 软删除，之后任何读取 404（v3） |
+| `GET /moderation/reports` | reports | operator | 举报列表，`X-Moderator-Token` 鉴权（v3） |
+| `POST /moderation/reports/{id}/resolve` | reports | operator | `dismiss` / `delete_comment`；重复处理 `409 already_resolved`（v3） |
 | `GET /users/{id}` | reactions | guest | 前 20 徽章 + `totalBadges` + `connected` + `alreadyReacted` |
 | `POST /users/{id}/reactions` | reactions | member | upsert 三档；双向 feel/want 时写连接，返回 `{connected}` |
 | `GET /badges/{grantId}` | badges | guest | grant + rule + 证据作品 + 快照 |
@@ -425,6 +432,9 @@ COMMIT;
 
 ### 5.4 评论
 
+> v3.0 补充：评论可点赞（`comment_likes` 明细 + `comments.likes` 计数）、作者可编辑（写 `editedAt`）、
+> 任何登录用户可举报；编辑不限时间窗（A-07）。举报与审核见 §5.11。
+
 - 发表：`body` 去首尾空白后 1–200 字符（Unicode 标量，与前端 `.length` 差异见 G-13）；`parentId` 为 `null` 时是一级评论；不为空时查父评论——若父评论本身是回复，则**归一化为其根评论**（契约「回复的回复仍挂到一级评论下」），并写入 `reply_to_user_id` / `reply_to_nickname` = 被回复评论作者。
 - 删除：仅作者，否则 403；一级评论删除依赖 `ON DELETE CASCADE` 清除回复。
 - 计数：新增评论时 `author.comment_count += 1`；新增回复时 `author.comment_count += 1` 且 `root_comment_author.replies_received += 1`（用于成员卡片辅助信息）。
@@ -494,7 +504,20 @@ PATCH /me { nickname, avatarColor }
 
 先查重名得到 409，再查锁定得到 409；并发改名靠唯一索引兜底，把唯一冲突映射为 `nickname_taken`。`initial` 在昵称变更时同步重算。
 
-### 5.10 作品发布（契约 v1.2）
+### 5.11 举报与审核（契约 v3.0）
+
+- 举报对象目前只有评论（`target_type = 'comment'`）；同一用户对同一评论只允许一条 `pending` 举报，
+  由部分唯一索引兜底，重复提交返回 `409 already_reported`。
+- 审核身份不是用户角色，而是运营令牌：`MODERATOR_TOKEN` 配置 + `X-Moderator-Token` 请求头；
+  未配置时审核接口整体 403（功能关闭），配置后令牌不匹配返回 401。
+- 处理决定：`dismiss`（忽略，状态 `dismissed`）或 `delete_comment`（删除被举报评论，级联删除回复，
+  状态 `resolved`）；处理写入 `reviewedAt` 与可选 `note`，重复处理返回 `409 already_resolved`。
+- 运营删除评论会按明细回填评论计数，避免 `commentCount` / `repliesReceived` 漂移。
+
+### 5.10 作品发布（契约 v1.2 / v3.0 补充）
+
+> v3.0 补充：作者可 `POST /works/{id}/unpublish` 下架（回到 draft、清空 `publishedAt`），
+> 或 `DELETE /works/{id}` 软删除（写 `deleted_at`，所有读取按 404 处理，徽章证据作品仍保留标题）。
 
 v1.0/v1.1 只有作品读取，内容靠种子导入；v1.2 补上发布链路：
 

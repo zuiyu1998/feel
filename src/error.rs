@@ -37,6 +37,15 @@ pub enum ApiError {
     /// 触发限流（契约 v1.2 的 429）。
     #[error("rate_limited")]
     RateLimited,
+    /// 同一用户对同一评论已有待处理举报（契约 v3.0）。
+    #[error("already_reported")]
+    AlreadyReported,
+    /// 举报已处理过（契约 v3.0）。
+    #[error("already_resolved")]
+    AlreadyResolved,
+    /// 下架非已发布作品（契约 v3.0）。
+    #[error("not_published")]
+    NotPublished,
     /// 其它参数校验失败：统一 `400 invalid_request`，message 说明具体原因。
     #[error("{0}")]
     Invalid(&'static str),
@@ -68,6 +77,9 @@ impl ApiError {
             ApiError::WorkLocked => "work_locked",
             ApiError::AlreadyPublished => "already_published",
             ApiError::RateLimited => "rate_limited",
+            ApiError::AlreadyReported => "already_reported",
+            ApiError::AlreadyResolved => "already_resolved",
+            ApiError::NotPublished => "not_published",
             ApiError::InvalidPhone => "invalid_phone",
             ApiError::InvalidCode => "invalid_code",
             ApiError::NotFound => "not_found",
@@ -93,6 +105,9 @@ impl ApiError {
             | ApiError::Json(_) => StatusCode::BAD_REQUEST,
             ApiError::NicknameTaken | ApiError::NicknameLocked => StatusCode::CONFLICT,
             ApiError::WorkLocked | ApiError::AlreadyPublished => StatusCode::CONFLICT,
+            ApiError::AlreadyReported | ApiError::AlreadyResolved | ApiError::NotPublished => {
+                StatusCode::CONFLICT
+            }
             ApiError::RateLimited => StatusCode::TOO_MANY_REQUESTS,
             ApiError::Db(_) => StatusCode::INTERNAL_SERVER_ERROR,
         }
@@ -113,6 +128,9 @@ impl ApiError {
             ApiError::WorkLocked => "作品已发布，不能再编辑",
             ApiError::AlreadyPublished => "作品已经发布过了",
             ApiError::RateLimited => "请求过于频繁",
+            ApiError::AlreadyReported => "你已经举报过这条评论了",
+            ApiError::AlreadyResolved => "该举报已经处理过了",
+            ApiError::NotPublished => "作品当前不是已发布状态",
             ApiError::InvalidRequest | ApiError::Json(_) => "请求参数不合法",
             ApiError::Invalid(message) => message,
             ApiError::Db(_) => "服务器内部错误",
