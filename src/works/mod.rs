@@ -32,6 +32,8 @@ pub const COVER_URL_MAX_CHARS: usize = 2048;
 pub enum WorkKind {
     Article,
     Video,
+    Question,
+    Answer,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, sqlx::Type)]
@@ -56,6 +58,7 @@ pub struct WorkRow {
     pub cover_color: String,
     pub cover_url: Option<String>,
     pub duration_seconds: Option<i32>,
+    pub question_id: Option<String>,
 }
 
 /// 列表摘要长度（契约 v2.0：正文前 60 字）。
@@ -96,6 +99,7 @@ impl From<WorkRow> for Work {
             cover_color: row.cover_color,
             cover_url: row.cover_url,
             duration_seconds: row.duration_seconds,
+            question_id: row.question_id,
         }
     }
 }
@@ -278,6 +282,46 @@ pub async fn cursor_time_published(
     .bind(work_id)
     .fetch_optional(pool)
     .await
+}
+
+/// 问题的已发布回答：按发布时间倒序（keyset 分页）。
+/// 问题不存在、已删除或不是 question 类型时返回 404。
+pub async fn question_answers(
+    pool: &PgPool,
+    question_id: &str,
+    limit: Option<i64>,
+    before: Option<(&OffsetDateTime, &str)>,
+) -> Result<Vec<WorkWithStats>, ApiError> {
+    let question = find_work(pool, question_id)
+        .await?
+        .ok_or(ApiError::NotFound)?;
+    if question.kind != WorkKind::Question {
+        return Err(ApiError::NotFound);
+    }
+
+    let (at, id) = match before {
+        Some((at, id)) => (Some(*at), Some(id)),
+        None => (None, None),
+    };
+    let rows = sqlx::query_as::<_, WorkWithStats>(
+        "SELECT w.*, COALESCE(s.views, 0) AS views, \
+                COALESCE(s.unique_views, 0) AS unique_views, \
+                COALESCE(s.saved_by, 0) AS saved_by, \
+                COALESCE(s.likes, 0) AS likes \
+         FROM works w LEFT JOIN article_stats s ON s.article_id = w.id \
+         WHERE w.kind = 'answer' AND w.question_id = $1 \
+           AND w.status = 'published' AND w.deleted_at IS NULL \
+           AND ($2::timestamptz IS NULL OR (w.published_at, w.id) < ($2, $3::text)) \
+         ORDER BY w.published_at DESC, w.id DESC \
+         LIMIT $4",
+    )
+    .bind(question_id)
+    .bind(at)
+    .bind(id)
+    .bind(limit)
+    .fetch_all(pool)
+    .await?;
+    Ok(rows)
 }
 
 /// 推荐：热度 = 去重阅读 + 收藏 × 5，同分按发布时间倒序（§5.6）。
@@ -578,6 +622,7 @@ pub async fn import_markdown(
             cover_color: cover_color.to_owned(),
             cover_url: cover_url.map(str::to_owned),
             duration_seconds: None,
+            question_id: None,
         },
     )
     .await
@@ -592,6 +637,7 @@ pub struct DraftInput {
     pub cover_color: String,
     pub cover_url: Option<String>,
     pub duration_seconds: Option<i32>,
+    pub question_id: Option<String>,
 }
 
 /// 编辑草稿的补丁（`None` 表示保持原值）。
@@ -615,13 +661,14 @@ pub async fn create_draft(
     let cover_color = validate_cover_color(&input.cover_color)?;
     let cover_url = validate_cover_url(input.cover_url.as_deref())?;
     let duration = validate_duration(input.kind, input.duration_seconds)?;
+    let question_id = validate_question_ref(pool, input.kind, input.question_id.as_deref()).await?;
 
     let id = format!("w_{}", uuid::Uuid::new_v4().simple());
     let mut tx = pool.begin().await?;
     sqlx::query(
         "INSERT INTO works (id, author_id, community_id, title, body, kind, status, \
-                            cover_color, cover_url, duration_seconds, updated_at) \
-         VALUES ($1, $2, $3, $4, $5, $6, 'draft', $7, $8, $9, now())",
+                            cover_color, cover_url, duration_seconds, question_id, updated_at) \
+         VALUES ($1, $2, $3, $4, $5, $6, 'draft', $7, $8, $9, $10, now())",
     )
     .bind(&id)
     .bind(author_id)
@@ -632,6 +679,7 @@ pub async fn create_draft(
     .bind(&cover_color)
     .bind(&cover_url)
     .bind(duration)
+    .bind(&question_id)
     .execute(&mut *tx)
     .await?;
     sqlx::query("INSERT INTO article_stats (article_id) VALUES ($1)")
@@ -716,10 +764,13 @@ pub async fn soft_delete_in_tx(
     conn: &mut sqlx::PgConnection,
     work_id: &str,
 ) -> Result<(), sqlx::Error> {
-    sqlx::query("UPDATE works SET deleted_at = now(), updated_at = now() WHERE id = $1")
-        .bind(work_id)
-        .execute(conn)
-        .await?;
+    sqlx::query(
+        "UPDATE works SET deleted_at = now(), updated_at = now() \
+         WHERE deleted_at IS NULL AND (id = $1 OR (question_id = $1 AND kind = 'answer'))",
+    )
+    .bind(work_id)
+    .execute(conn)
+    .await?;
     Ok(())
 }
 
@@ -730,10 +781,14 @@ pub async fn delete(pool: &PgPool, work_id: &str, user_id: &str) -> Result<(), A
         return Err(ApiError::NotFound);
     }
 
-    sqlx::query("UPDATE works SET deleted_at = now(), updated_at = now() WHERE id = $1")
-        .bind(work_id)
-        .execute(pool)
-        .await?;
+    // 删除问题时，其下回答一并软删除
+    sqlx::query(
+        "UPDATE works SET deleted_at = now(), updated_at = now() \
+         WHERE deleted_at IS NULL AND (id = $1 OR (question_id = $1 AND kind = 'answer'))",
+    )
+    .bind(work_id)
+    .execute(pool)
+    .await?;
     Ok(())
 }
 
@@ -819,10 +874,39 @@ fn validate_duration(kind: WorkKind, duration: Option<i32>) -> Result<Option<i32
             Some(seconds) if seconds > 0 => Ok(Some(seconds)),
             _ => Err(ApiError::Invalid("视频作品需要提供 durationSeconds")),
         },
-        WorkKind::Article => match duration {
+        WorkKind::Article | WorkKind::Question | WorkKind::Answer => match duration {
             None => Ok(None),
-            Some(_) => Err(ApiError::Invalid("图文作品不接受 durationSeconds")),
+            Some(_) => Err(ApiError::Invalid("只有视频作品接受 durationSeconds")),
         },
+    }
+}
+
+/// 校验回答的 question_id：回答必须指向存在且未删除的问题作品；其他类型不接受 questionId。
+async fn validate_question_ref(
+    pool: &PgPool,
+    kind: WorkKind,
+    question_id: Option<&str>,
+) -> Result<Option<String>, ApiError> {
+    match kind {
+        WorkKind::Answer => {
+            let question_id = question_id.ok_or(ApiError::Invalid("回答必须提供 questionId"))?;
+            if !crate::api::is_valid_id(question_id) {
+                return Err(ApiError::Invalid("questionId 不合法"));
+            }
+            let target = find_work(pool, question_id)
+                .await?
+                .ok_or(ApiError::Invalid("questionId 指向的问题不存在"))?;
+            if target.kind != WorkKind::Question {
+                return Err(ApiError::Invalid("questionId 必须指向问题作品"));
+            }
+            Ok(Some(question_id.to_owned()))
+        }
+        _ => {
+            if question_id.is_some() {
+                return Err(ApiError::Invalid("只有回答才接受 questionId"));
+            }
+            Ok(None)
+        }
     }
 }
 

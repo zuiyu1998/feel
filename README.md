@@ -4,7 +4,7 @@ Feel 社区服务端（Rust）。接口以 [docs/feel-contracts](docs/feel-contr
 
 ## 当前进度
 
-M1–M6 + P0/P1 + v2 至 v4.6 已完成：契约 v4.6 的 38 个路径 / 44 个操作全部实现（含 RBAC 权限、开放注册、文章上传与导入封面）。
+M1–M6 + P0/P1 + v2 至 v4.7 已完成：契约 v4.7 的 39 个路径 / 45 个操作全部实现（含问答、RBAC 权限、开放注册、文章上传与导入封面）。
 
 | 端点 | 说明 |
 | --- | --- |
@@ -19,7 +19,7 @@ M1–M6 + P0/P1 + v2 至 v4.6 已完成：契约 v4.6 的 38 个路径 / 44 个�
 | `GET /api/v1/community/works` | 社区代表作（WorkSummary：摘要 + 统计，不含正文），`?limit&cursor` 分页 |
 | `GET /api/v1/community/works/recommended` | 推荐（WorkSummary 带统计），热度 = 去重阅读 + 收藏 × 5，最多 20 |
 | `GET /api/v1/works/{id}` | 作品详情：作者、统计、我的收藏/点赞态；草稿仅作者可见 |
-| `POST /api/v1/works` | 创建草稿（标题 1–100 字、正文 ≤20000 字、视频需时长） |
+| `POST /api/v1/works` | 创建草稿（标题 1–100 字、正文 ≤20000 字；`kind` 支持 article / video / question / answer，回答必须带 `questionId`） |
 | `POST /api/v1/works/import` | 上传 Markdown / 纯文本生成草稿（首行标题 + 正文，≤256KB；可选 `cover` 图片与 `coverColor`） |
 | `POST /api/v1/media` | 上传图片（png/jpeg/webp/gif，默认 ≤5MB），返回 `{id,url,mime,size}` |
 | `GET /api/v1/media/{id}` | 公开读取图片（长缓存） |
@@ -41,6 +41,7 @@ M1–M6 + P0/P1 + v2 至 v4.6 已完成：契约 v4.6 的 38 个路径 / 44 个�
 | `PATCH /api/v1/comments/{id}` | 编辑自己的评论（1–200 字，写入 `editedAt`） |
 | `PUT /api/v1/comments/{id}/like` | 评论点赞幂等切换，返回 `{ liked }` |
 | `POST /api/v1/comments/{id}/reports` | 举报评论（同用户同评论仅一条待处理，409） |
+| `GET /api/v1/works/{id}/answers` | 问题的已发布回答列表（WorkSummary，`?limit&cursor`，非问题 404） |
 | `POST /api/v1/works/{id}/reports` | 举报作品（同用户同作品仅一条待处理，409） |
 | `GET /api/v1/me` | 我的主页：资料 + 徽章预览（前 3）/ 墙（前 20）+ 统计 |
 | `PATCH /api/v1/me` | 编辑资料：昵称 2–20、唯一、30 天限改一次；头像 8 色 |
@@ -148,11 +149,11 @@ cargo test
 
 未设置 `TEST_DATABASE_URL` 时集成测试打印提示并跳过。
 
-当前：37 个单元测试 + 107 个集成测试（`tests/m1.rs`~`m6.rs`、`publish.rs`、`p1.rs`、`v2.rs`、`v3.rs`、`v4.rs`、`refresh.rs`、`account_delete.rs`、`media.rs`、`rbac.rs`），`cargo clippy --all-targets` 无告警。
+当前：37 个单元测试 + 111 个集成测试（`tests/m1.rs`~`m6.rs`、`publish.rs`、`p1.rs`、`v2.rs`、`v3.rs`、`v4.rs`、`refresh.rs`、`account_delete.rs`、`media.rs`、`rbac.rs`、`qa.rs`），`cargo clippy --all-targets` 无告警。
 
 ## 契约测试（schemathesis）
 
-契约子模块 `docs/feel-contracts` 包含 v4.6.0（commit `db507b0`），直接对仓库里的 `openapi.yaml` 跑：
+契约子模块 `docs/feel-contracts` 包含 v4.7.0（commit `cfcfff6`），直接对仓库里的 `openapi.yaml` 跑：
 
 ```sh
 cargo run -- seed
@@ -211,6 +212,7 @@ tests/refresh.rs   # token 刷新（轮换 / 过期 / 并发 / 登出）
 tests/account_delete.rs # 用户注销（匿名化 / 作品隐藏 / 手机号重注册）
 tests/media.rs     # 图片上传/读取、Markdown 导入、封面引用上传文件
 tests/rbac.rs      # 角色权限映射、用户列表、权限即时生效
+tests/qa.rs        # 问答（question/answer 作品、questionId、回答列表与级联删除）
 Dockerfile         # 多阶段构建（依赖层缓存、非 root、健康检查）
 compose.yaml       # app + postgres 一键部署
 scripts/           # 契约测试入口（sh / ps1）

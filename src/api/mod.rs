@@ -91,6 +91,7 @@ pub fn router(state: AppState) -> Router {
         )
         .route("/works/{id}/publish", post(works_handler::publish_work))
         .route("/works/{id}/unpublish", post(works_handler::unpublish_work))
+        .route("/works/{id}/answers", get(works_handler::question_answers))
         .route("/works/{id}/reports", post(works_handler::report_work))
         .route("/works/{id}/views", post(works_handler::record_view))
         .route("/works/{id}/save", put(works_handler::toggle_save))

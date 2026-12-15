@@ -101,6 +101,7 @@ pub struct Work {
     pub cover_color: String,
     pub cover_url: Option<String>,
     pub duration_seconds: Option<i32>,
+    pub question_id: Option<String>,
 }
 
 /// `#/components/schemas/WorkSummary`（v2.0：列表不返回正文，直接带统计）
@@ -121,6 +122,7 @@ pub struct WorkSummary {
     pub cover_color: String,
     pub cover_url: Option<String>,
     pub duration_seconds: Option<i32>,
+    pub question_id: Option<String>,
     pub stats: ArticleStats,
 }
 
@@ -147,6 +149,7 @@ impl From<crate::works::WorkWithStats> for WorkSummary {
             cover_color: work.cover_color,
             cover_url: work.cover_url,
             duration_seconds: work.duration_seconds,
+            question_id: work.question_id,
         }
     }
 }
@@ -534,6 +537,8 @@ pub struct CreateWorkRequest {
     pub cover_url: Option<String>,
     #[serde(default)]
     pub duration_seconds: Option<i32>,
+    #[serde(default)]
+    pub question_id: Option<String>,
 }
 
 /// `PATCH /works/{id}` 请求体（只改草稿；缺省字段保持原值）。

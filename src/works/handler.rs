@@ -32,6 +32,7 @@ pub async fn create_work(
             cover_color: request.cover_color,
             cover_url: request.cover_url,
             duration_seconds: request.duration_seconds,
+            question_id: request.question_id,
         },
     )
     .await?;
@@ -236,6 +237,37 @@ pub async fn community_works(
     )
     .await?;
     Ok(Json(works.into_iter().map(WorkSummary::from).collect()))
+}
+
+/// `GET /works/{id}/answers`：问题的已发布回答（keyset 分页，契约 v4.7）。
+pub async fn question_answers(
+    State(state): State<AppState>,
+    PathId(id): PathId,
+    query: PageQuery,
+) -> Result<Json<Vec<WorkSummary>>, ApiError> {
+    let question = works::find_work(&state.pool, &id)
+        .await?
+        .ok_or(ApiError::NotFound)?;
+    if question.kind != works::WorkKind::Question {
+        return Err(ApiError::NotFound);
+    }
+
+    let limit = query.limit(Some(works::COMMUNITY_LIMIT))?;
+    let before = match query.cursor_id() {
+        Some(cursor) => match works::cursor_time_published(&state.pool, cursor).await? {
+            Some(at) => Some((at, cursor.to_owned())),
+            None => return Ok(Json(Vec::new())),
+        },
+        None => None,
+    };
+    let answers = works::question_answers(
+        &state.pool,
+        &id,
+        limit,
+        before.as_ref().map(|(at, id)| (at, id.as_str())),
+    )
+    .await?;
+    Ok(Json(answers.into_iter().map(WorkSummary::from).collect()))
 }
 
 /// `GET /community/works/recommended`：热度 = 去重阅读 + 收藏 × 5。

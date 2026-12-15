@@ -177,6 +177,7 @@ CREATE TABLE works (
     cover_color      text NOT NULL,
     cover_url        text,
     duration_seconds integer,
+    question_id      text REFERENCES works (id),              -- 仅 kind = 'answer'（契约 v4.7）
     published_at     timestamptz,                             -- published 时必填
     updated_at       timestamptz NOT NULL DEFAULT now(),
     created_at       timestamptz NOT NULL DEFAULT now(),
@@ -368,6 +369,7 @@ HTTP 方法 / 路径 → 模块 → 权限（guest 可读 / member 才能写）�
 | `PATCH /comments/{id}` | comments | member | 作者编辑 1–200 字，写 `editedAt`；他人 403（v3） |
 | `PUT /comments/{id}/like` | comments | member | 幂等点赞切换，返回 `{liked}`（v3） |
 | `POST /comments/{id}/reports` | reports | member | 举报评论，重复 pending → `409 already_reported`（v3） |
+| `GET /works/{id}/answers` | works | guest | 问题的已发布回答列表（WorkSummary，keyset 分页；非问题 404，v4.7） |
 | `POST /works/{id}/reports` | reports | member | 举报作品（v4） |
 | `POST /works/import` | works | member | 上传 Markdown / 纯文本生成草稿，可选封面图（v4.3 / v4.5） |
 | `POST /media` | media | member | 上传图片（png/jpeg/webp/gif），返回 `Media`（v4.3） |
@@ -535,6 +537,19 @@ PATCH /me { nickname, avatarColor }
   状态 `resolved`）；处理写入 `reviewedAt` 与可选 `note`，重复处理返回 `409 already_resolved`。
 - 运营删除评论会按明细回填评论计数，避免 `commentCount` / `repliesReceived` 漂移。
 
+### 5.14 问答：问题与回答（契约 v4.7）
+
+- 提问与回答与文章/视频同级：`Work.kind` 增加 `question` / `answer`，共用草稿、发布、下架、删除、
+  评论、点赞、收藏、举报、审核等全链路。
+- `question`：与 `article` 一样是标题 + 正文（96 字符标题 / 20000 正文），不接受 `durationSeconds`。
+- `answer`：创建时必须提供 `questionId`，指向**存在且未删除**的 `question` 作品（否则 `400 invalid_request`；
+  指向非问题作品同样 400）；非 `answer` 类型不接受 `questionId`。`kind` 创建后不可变，`questionId` 随之为不可变。
+- 问题答案列表：`GET /works/{id}/answers` 返回该问题的已发布回答（`WorkSummary`，按发布时间倒序，
+  keyset 分页，`cursor` 为回答作品 id）；`id` 不是问题（或不存在/已删除）返回 404；草稿回答不出现在列表。
+- 删除问题时，其下所有回答一并软删除（作者删除与审核 `delete_work` 走同一 SQL）；
+  问题下架不影响已回答内容的可见性。
+- 问答与文章平级出现在社区作品列表 / 推荐 / 我的作品中；现有作品交互接口无需区分 `kind`。
+
 ### 5.13 文章上传（契约 v4.3）
 
 **媒体（图片）**：`POST /media` 接收 multipart `file`，按**文件头**识别 png / jpeg / webp / gif
@@ -682,8 +697,25 @@ UV 的「天」按 `UV_DAY_TZ` 归日（默认 UTC，例如 `+08:00`），与 T+
 - **P1**（契约 v1.3，子模块 `2e3a8d5`）：`/me/works` 支持 `status`（修复草稿无法再列出的缺口）、
   社区列表 / 我的作品 / 评论 / 动态的 keyset 分页（`limit` + `cursor`，游标即上一页最后一条的 id，
   无法解析的游标返回空页而不是报错）、`reconcile_stats` 计数核对任务（每日随派发执行，只告警不修复）、
-  `UV_DAY_TZ` 落地（固定偏移，默认 UTC）。\n- **v2.0**（契约子模块 `0cd9625`）：列表改用 `WorkSummary`（`excerpt` + `stats`，不含 `body`），\n  推荐/社区/我的作品直接带统计；删除未使用的 `CommunityArticle`。
-- `WorkSummary`（列表不返回 `body`）仍是破坏性变更，留待 v2。
+  `UV_DAY_TZ` 落地（固定偏移，默认 UTC）。
+- **v2.0**（契约子模块 `0cd9625`）：列表改用 `WorkSummary`（`excerpt` + `stats`，不含 `body`），
+  推荐/社区/我的作品直接带统计；删除未使用的 `CommunityArticle`。
+- **v3.0**（契约子模块 `dd93ae1`）：评论点赞/编辑/举报、作品下架/软删除、举报审核；
+  迁移 `0002_comments_reports.sql`。
+- **v4.0**（契约子模块 `493cadd`）：角色体系 `member / moderator / operator`，审核改角色鉴权，
+  作品举报与 `delete_work` 审核动作，角色变更接口与 `OPERATOR_PHONES` 引导；迁移 `0003_roles_work_reports.sql`。
+- **v4.1.0**（契约子模块 `9054897`）：`POST /auth/refresh` 轮换刷新（旧 token 立即失效）。
+- **v4.2.0**（契约子模块 `1cd28d6`）：`DELETE /me` 注销账号（匿名化、失效会话、软删除作品，手机号可重新注册）；
+  迁移 `0004_user_deletion.sql`。
+- **v4.3.0**（契约子模块 `d1a2ef3`）：文章上传——`POST /media` / `GET /media/{id}` 图片上传与读取、
+  `POST /works/import` 文本/Markdown 导入草稿、`coverUrl` 支持 `/media/{id}`；迁移 `0005_media.sql`。
+- **v4.4.0**（契约子模块 `89e9661`）：开放注册 `POST /auth/register`（手机号 + 昵称，成功后自动登录），
+  登录改为只接受已注册手机号（`404 account_not_found`）。
+- **v4.5.0**（契约子模块 `e7376af`）：`POST /works/import` 支持一并上传 `cover` 封面图与 `coverColor`。
+- **v4.6.0**（契约子模块 `db507b0`）：基于角色的权限管理——`Permission`（reports:read / reports:resolve /
+  roles:manage）、`Session.permissions`、`GET /moderation/users`（role 筛选 + keyset 分页）。
+- **v4.7.0**（契约子模块 `cfcfff6`）：问答——`Work.kind` 增加 `question` / `answer`、`questionId` 关联、
+  `GET /works/{id}/answers` 回答列表、删除问题级联软删除回答；迁移 `0006`（枚举值）与 `0007`（`question_id`）。
 
 ## 12. 契约缺口与待决问题
 
@@ -705,7 +737,8 @@ UV 的「天」按 `UV_DAY_TZ` 归日（默认 UTC，例如 `+08:00`），与 T+
 | G-12 ✅v1.3 | 契约未定义「天」的时区（影响 UV 归日与 T+1 派发窗口） | 跨时区用户 UV 归属不一致，派发时刻漂移 | `UV_DAY_TZ` 实现为固定偏移（默认 UTC）；契约 v1.3 注明 |
 | G-13 | 评论 200 字未定义计数单位（Unicode 标量 / UTF-16 code unit / 字节） | 表情与生僻字导致前后端判定不一致 | 服务端按 Unicode 标量计，契约 v1.1 明确单位 |
 | G-15 ✅v1.2 | 契约没有作品创建/发布接口，v1.0/v1.1 内容只能靠种子导入 | 「用户发作品」链路缺失，动态与徽章都建立在已有作品上 | v1.2 已补 `POST /works`、`PATCH /works/{id}`、`POST /works/{id}/publish` |
-| G-16 ✅v1.2 | 契约未声明限流，写接口可被无限刷 | 无 429 语义，客户端无法退避 | 服务端按 token/IP 固定窗口限流；v1.2 全量补 `429 TooManyRequests` || G-14 ✅v1.1 | `Session` schema 没有 `token` 字段，但契约正文写「token 由 `POST /auth/login` 返回」 | 客户端拿不到 Bearer token | 登录响应返回 `token`；v1.1 已把可选 `token` 写入 `Session` |
+| G-16 ✅v1.2 | 契约未声明限流，写接口可被无限刷 | 无 429 语义，客户端无法退避 | 服务端按 token/IP 固定窗口限流；v1.2 全量补 `429 TooManyRequests` |
+| G-14 ✅v1.1 | `Session` schema 没有 `token` 字段，但契约正文写「token 由 `POST /auth/login` 返回」 | 客户端拿不到 Bearer token | 登录响应返回 `token`；v1.1 已把可选 `token` 写入 `Session` |
 
 ### 假设（实现先采纳，待评审）
 
