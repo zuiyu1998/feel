@@ -143,10 +143,16 @@ impl From<MemberRow> for CommunityMember {
 }
 
 pub async fn find_work(pool: &PgPool, id: &str) -> Result<Option<WorkRow>, sqlx::Error> {
-    sqlx::query_as::<_, WorkRow>("SELECT * FROM works WHERE id = $1 AND deleted_at IS NULL")
-        .bind(id)
-        .fetch_optional(pool)
-        .await
+    sqlx::query_as::<_, WorkRow>(
+        "SELECT w.*, v.duration_seconds, a.question_id \
+         FROM works w \
+         LEFT JOIN work_videos v ON v.work_id = w.id \
+         LEFT JOIN work_answers a ON a.work_id = w.id \
+         WHERE w.id = $1 AND w.deleted_at IS NULL",
+    )
+    .bind(id)
+    .fetch_optional(pool)
+    .await
 }
 
 /// 统计、评论等写入只作用于已发布作品：草稿对他人的操作按不存在处理。
@@ -254,11 +260,15 @@ pub async fn published_works(
         None => (None, None),
     };
     sqlx::query_as::<_, WorkWithStats>(
-        "SELECT w.*, COALESCE(s.views, 0) AS views, \
+        "SELECT w.*, v.duration_seconds, a.question_id, \
+                COALESCE(s.views, 0) AS views, \
                 COALESCE(s.unique_views, 0) AS unique_views, \
                 COALESCE(s.saved_by, 0) AS saved_by, \
                 COALESCE(s.likes, 0) AS likes \
-         FROM works w LEFT JOIN article_stats s ON s.article_id = w.id \
+         FROM works w \
+         LEFT JOIN work_videos v ON v.work_id = w.id \
+         LEFT JOIN work_answers a ON a.work_id = w.id \
+         LEFT JOIN article_stats s ON s.article_id = w.id \
          WHERE w.status = 'published' AND w.deleted_at IS NULL \
            AND ($1::timestamptz IS NULL OR (w.published_at, w.id) < ($1, $2::text)) \
          ORDER BY w.published_at DESC, w.id DESC \
@@ -304,12 +314,16 @@ pub async fn question_answers(
         None => (None, None),
     };
     let rows = sqlx::query_as::<_, WorkWithStats>(
-        "SELECT w.*, COALESCE(s.views, 0) AS views, \
+        "SELECT w.*, v.duration_seconds, a.question_id, \
+                COALESCE(s.views, 0) AS views, \
                 COALESCE(s.unique_views, 0) AS unique_views, \
                 COALESCE(s.saved_by, 0) AS saved_by, \
                 COALESCE(s.likes, 0) AS likes \
-         FROM works w LEFT JOIN article_stats s ON s.article_id = w.id \
-         WHERE w.kind = 'answer' AND w.question_id = $1 \
+         FROM works w \
+         LEFT JOIN work_videos v ON v.work_id = w.id \
+         LEFT JOIN work_answers a ON a.work_id = w.id \
+         LEFT JOIN article_stats s ON s.article_id = w.id \
+         WHERE w.kind = 'answer' AND a.question_id = $1 \
            AND w.status = 'published' AND w.deleted_at IS NULL \
            AND ($2::timestamptz IS NULL OR (w.published_at, w.id) < ($2, $3::text)) \
          ORDER BY w.published_at DESC, w.id DESC \
@@ -330,11 +344,14 @@ pub async fn recommended_works(
     limit: i64,
 ) -> Result<Vec<WorkWithStats>, sqlx::Error> {
     sqlx::query_as::<_, WorkWithStats>(
-        "SELECT w.*, COALESCE(s.views, 0) AS views, \
+        "SELECT w.*, v.duration_seconds, a.question_id, \
+                COALESCE(s.views, 0) AS views, \
                 COALESCE(s.unique_views, 0) AS unique_views, \
                 COALESCE(s.saved_by, 0) AS saved_by, \
                 COALESCE(s.likes, 0) AS likes \
          FROM works w \
+         LEFT JOIN work_videos v ON v.work_id = w.id \
+         LEFT JOIN work_answers a ON a.work_id = w.id \
          LEFT JOIN article_stats s ON s.article_id = w.id \
          WHERE w.status = 'published' AND w.deleted_at IS NULL \
          ORDER BY COALESCE(s.unique_views, 0) + COALESCE(s.saved_by, 0) * 5 DESC, \
@@ -387,11 +404,15 @@ pub async fn my_works(
         None => (None, None),
     };
     let sql = format!(
-        "SELECT w.*, COALESCE(s.views, 0) AS views, \
+        "SELECT w.*, v.duration_seconds, a.question_id, \
+                COALESCE(s.views, 0) AS views, \
                 COALESCE(s.unique_views, 0) AS unique_views, \
                 COALESCE(s.saved_by, 0) AS saved_by, \
                 COALESCE(s.likes, 0) AS likes \
-         FROM works w LEFT JOIN article_stats s ON s.article_id = w.id \
+         FROM works w \
+         LEFT JOIN work_videos v ON v.work_id = w.id \
+         LEFT JOIN work_answers a ON a.work_id = w.id \
+         LEFT JOIN article_stats s ON s.article_id = w.id \
          WHERE w.author_id = $1 AND w.deleted_at IS NULL AND {filter} \
            AND ($2::timestamptz IS NULL OR ({sort}, w.id) < ($2, $3::text)) \
          ORDER BY {sort} DESC, w.id DESC \
@@ -667,8 +688,8 @@ pub async fn create_draft(
     let mut tx = pool.begin().await?;
     sqlx::query(
         "INSERT INTO works (id, author_id, community_id, title, body, kind, status, \
-                            cover_color, cover_url, duration_seconds, question_id, updated_at) \
-         VALUES ($1, $2, $3, $4, $5, $6, 'draft', $7, $8, $9, $10, now())",
+                            cover_color, cover_url, updated_at) \
+         VALUES ($1, $2, $3, $4, $5, $6, 'draft', $7, $8, now())",
     )
     .bind(&id)
     .bind(author_id)
@@ -678,10 +699,28 @@ pub async fn create_draft(
     .bind(input.kind)
     .bind(&cover_color)
     .bind(&cover_url)
-    .bind(duration)
-    .bind(&question_id)
     .execute(&mut *tx)
     .await?;
+    // 类型专属字段写入扩展表（复合外键保证与 works.kind 一致）
+    match input.kind {
+        WorkKind::Video => {
+            let seconds = duration.ok_or(ApiError::Invalid("视频作品需要提供 durationSeconds"))?;
+            sqlx::query("INSERT INTO work_videos (work_id, duration_seconds) VALUES ($1, $2)")
+                .bind(&id)
+                .bind(seconds)
+                .execute(&mut *tx)
+                .await?;
+        }
+        WorkKind::Answer => {
+            let question_id = question_id.ok_or(ApiError::Invalid("回答必须提供 questionId"))?;
+            sqlx::query("INSERT INTO work_answers (work_id, question_id) VALUES ($1, $2)")
+                .bind(&id)
+                .bind(&question_id)
+                .execute(&mut *tx)
+                .await?;
+        }
+        WorkKind::Article | WorkKind::Question => {}
+    }
     sqlx::query("INSERT INTO article_stats (article_id) VALUES ($1)")
         .bind(&id)
         .execute(&mut *tx)
@@ -713,9 +752,10 @@ pub async fn update_draft(
     let cover_url = validate_cover_url(patch.cover_url.as_deref().or(work.cover_url.as_deref()))?;
     let duration = validate_duration(work.kind, patch.duration_seconds.or(work.duration_seconds))?;
 
+    let mut tx = pool.begin().await?;
     sqlx::query(
         "UPDATE works SET title = $2, body = $3, cover_color = $4, cover_url = $5, \
-                          duration_seconds = $6, updated_at = now() \
+                          updated_at = now() \
          WHERE id = $1",
     )
     .bind(work_id)
@@ -723,9 +763,20 @@ pub async fn update_draft(
     .bind(&body)
     .bind(&cover_color)
     .bind(&cover_url)
-    .bind(duration)
-    .execute(pool)
+    .execute(&mut *tx)
     .await?;
+
+    // 视频时长存放在扩展表，仅视频类型需要同步
+    if work.kind == WorkKind::Video
+        && let Some(seconds) = duration
+    {
+        sqlx::query("UPDATE work_videos SET duration_seconds = $2 WHERE work_id = $1")
+            .bind(work_id)
+            .bind(seconds)
+            .execute(&mut *tx)
+            .await?;
+    }
+    tx.commit().await?;
 
     find_work(pool, work_id).await?.ok_or(ApiError::NotFound)
 }
@@ -766,7 +817,7 @@ pub async fn soft_delete_in_tx(
 ) -> Result<(), sqlx::Error> {
     sqlx::query(
         "UPDATE works SET deleted_at = now(), updated_at = now() \
-         WHERE deleted_at IS NULL AND (id = $1 OR (question_id = $1 AND kind = 'answer'))",
+         WHERE deleted_at IS NULL AND (id = $1 OR id IN (SELECT work_id FROM work_answers WHERE question_id = $1))",
     )
     .bind(work_id)
     .execute(conn)
@@ -784,7 +835,7 @@ pub async fn delete(pool: &PgPool, work_id: &str, user_id: &str) -> Result<(), A
     // 删除问题时，其下回答一并软删除
     sqlx::query(
         "UPDATE works SET deleted_at = now(), updated_at = now() \
-         WHERE deleted_at IS NULL AND (id = $1 OR (question_id = $1 AND kind = 'answer'))",
+         WHERE deleted_at IS NULL AND (id = $1 OR id IN (SELECT work_id FROM work_answers WHERE question_id = $1))",
     )
     .bind(work_id)
     .execute(pool)

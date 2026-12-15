@@ -176,18 +176,34 @@ CREATE TABLE works (
     status           work_status NOT NULL DEFAULT 'draft',
     cover_color      text NOT NULL,
     cover_url        text,
-    duration_seconds integer,
-    question_id      text REFERENCES works (id),              -- 仅 kind = 'answer'（契约 v4.7）
     published_at     timestamptz,                             -- published 时必填
     updated_at       timestamptz NOT NULL DEFAULT now(),
     created_at       timestamptz NOT NULL DEFAULT now(),
     CONSTRAINT works_published_at_chk
         CHECK (status <> 'published' OR published_at IS NOT NULL),
-    CONSTRAINT works_video_duration_chk
-        CHECK (kind <> 'video' OR duration_seconds IS NOT NULL)
+    CONSTRAINT works_id_kind_key UNIQUE (id, kind)
 );
 CREATE INDEX works_community_idx ON works (community_id, status, published_at DESC);
 CREATE INDEX works_author_idx    ON works (author_id, status, published_at DESC);
+
+-- 方案 B（迁移 0008）：类型专属字段放扩展表，(work_id, kind) 复合外键保证与 works.kind 一致
+CREATE TABLE work_videos (
+    work_id          text PRIMARY KEY REFERENCES works(id) ON DELETE CASCADE,
+    kind             work_kind NOT NULL DEFAULT 'video' CHECK (kind = 'video'),
+    duration_seconds integer NOT NULL CHECK (duration_seconds > 0),
+    CONSTRAINT work_videos_kind_match FOREIGN KEY (work_id, kind) REFERENCES works(id, kind)
+);
+
+CREATE TABLE work_answers (
+    work_id       text PRIMARY KEY REFERENCES works(id) ON DELETE CASCADE,
+    kind          work_kind NOT NULL DEFAULT 'answer' CHECK (kind = 'answer'),
+    question_id   text NOT NULL,
+    question_kind work_kind NOT NULL DEFAULT 'question' CHECK (question_kind = 'question'),
+    CONSTRAINT work_answers_kind_match FOREIGN KEY (work_id, kind) REFERENCES works(id, kind),
+    CONSTRAINT work_answers_question_match
+        FOREIGN KEY (question_id, question_kind) REFERENCES works(id, kind)
+);
+CREATE INDEX work_answers_question_idx ON work_answers (question_id);
 
 CREATE TABLE article_stats (
     article_id   text PRIMARY KEY REFERENCES works(id) ON DELETE CASCADE,
@@ -550,6 +566,18 @@ PATCH /me { nickname, avatarColor }
   问题下架不影响已回答内容的可见性。
 - 问答与文章平级出现在社区作品列表 / 推荐 / 我的作品中；现有作品交互接口无需区分 `kind`。
 
+### 5.15 作品存储方案 B：基表 + 类型扩展表（迁移 0008）
+
+- `works` 只保留所有类型公共字段；类型专属字段放扩展表：
+  `work_videos(work_id, duration_seconds)`、`work_answers(work_id, question_id)`。
+- 扩展表用 `(work_id, kind)` 复合外键引用 `works(id, kind)`，`kind` 列默认且 CHECK 为对应类型——
+  「非视频作品却有视频扩展行」「非回答作品却有回答扩展行」在数据库层直接拒绝；
+  回答的 `question_id` 另用 `(question_id, question_kind)` 复合外键保证目标必须是 `question`。
+- 查询通过 `LEFT JOIN` 拼装原 DTO：`Work` / `WorkSummary` 对外字段（含 `durationSeconds` / `questionId`）不变，契约无需变更。
+- 写入：`create_draft` 在事务内同时写基表与扩展行；`update_draft` 仅视频同步 `work_videos`；
+  删除问题级联软删除回答改为按扩展表 `question_id` 定位。
+- 新增测试 `tests/storage.rs` 验证上述数据库约束。
+
 ### 5.13 文章上传（契约 v4.3）
 
 **媒体（图片）**：`POST /media` 接收 multipart `file`，按**文件头**识别 png / jpeg / webp / gif
@@ -716,6 +744,7 @@ UV 的「天」按 `UV_DAY_TZ` 归日（默认 UTC，例如 `+08:00`），与 T+
   roles:manage）、`Session.permissions`、`GET /moderation/users`（role 筛选 + keyset 分页）。
 - **v4.7.0**（契约子模块 `cfcfff6`）：问答——`Work.kind` 增加 `question` / `answer`、`questionId` 关联、
   `GET /works/{id}/answers` 回答列表、删除问题级联软删除回答；迁移 `0006`（枚举值）与 `0007`（`question_id`）。
+- **v4.7.1**（契约子模块 `e3c79ec`）：`GET /works/{id}/answers` 补 `security: []`；存储按方案 B 重构（迁移 `0008`：`works` 基表 + `work_videos` / `work_answers` 扩展表，复合外键保证扩展行与 `kind` 一致），对外契约不变。
 
 ## 12. 契约缺口与待决问题
 

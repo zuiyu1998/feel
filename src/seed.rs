@@ -457,8 +457,8 @@ pub async fn demo_dataset(pool: &PgPool) -> Result<(), sqlx::Error> {
         let published_at = work.published_ago.map(|ago| now - ago);
         sqlx::query(
             "INSERT INTO works (id, author_id, community_id, title, body, kind, status, \
-                                cover_color, cover_url, duration_seconds, published_at, updated_at) \
-             VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12) \
+                                cover_color, cover_url, published_at, updated_at) \
+             VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11) \
              ON CONFLICT (id) DO NOTHING",
         )
         .bind(work.id)
@@ -470,11 +470,24 @@ pub async fn demo_dataset(pool: &PgPool) -> Result<(), sqlx::Error> {
         .bind(work.status)
         .bind(work.cover_color)
         .bind(work.cover_url)
-        .bind(work.duration_seconds)
         .bind(published_at)
         .bind(published_at.unwrap_or(now))
         .execute(&mut *tx)
         .await?;
+
+        // 视频时长写入扩展表（works 基表不再有该列）
+        if work.kind == WorkKind::Video
+            && let Some(seconds) = work.duration_seconds
+        {
+            sqlx::query(
+                "INSERT INTO work_videos (work_id, duration_seconds) VALUES ($1, $2) \
+                 ON CONFLICT (work_id) DO NOTHING",
+            )
+            .bind(work.id)
+            .bind(seconds)
+            .execute(&mut *tx)
+            .await?;
+        }
 
         sqlx::query(
             "INSERT INTO article_stats (article_id, views, unique_views) VALUES ($1, $2, $3) \

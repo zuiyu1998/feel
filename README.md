@@ -149,11 +149,11 @@ cargo test
 
 未设置 `TEST_DATABASE_URL` 时集成测试打印提示并跳过。
 
-当前：37 个单元测试 + 111 个集成测试（`tests/m1.rs`~`m6.rs`、`publish.rs`、`p1.rs`、`v2.rs`、`v3.rs`、`v4.rs`、`refresh.rs`、`account_delete.rs`、`media.rs`、`rbac.rs`、`qa.rs`），`cargo clippy --all-targets` 无告警。
+当前：37 个单元测试 + 112 个集成测试（`tests/m1.rs`~`m6.rs`、`publish.rs`、`p1.rs`、`v2.rs`、`v3.rs`、`v4.rs`、`refresh.rs`、`account_delete.rs`、`media.rs`、`rbac.rs`、`qa.rs`、`storage.rs`），`cargo clippy --all-targets` 无告警。
 
 ## 契约测试（schemathesis）
 
-契约子模块 `docs/feel-contracts` 包含 v4.7.0（commit `cfcfff6`），直接对仓库里的 `openapi.yaml` 跑：
+契约子模块 `docs/feel-contracts` 包含 v4.7.1（commit `e3c79ec`），直接对仓库里的 `openapi.yaml` 跑：
 
 ```sh
 cargo run -- seed
@@ -213,6 +213,7 @@ tests/account_delete.rs # 用户注销（匿名化 / 作品隐藏 / 手机号重
 tests/media.rs     # 图片上传/读取、Markdown 导入、封面引用上传文件
 tests/rbac.rs      # 角色权限映射、用户列表、权限即时生效
 tests/qa.rs        # 问答（question/answer 作品、questionId、回答列表与级联删除）
+tests/storage.rs   # 方案 B 存储约束（扩展表与 kind 一致、时长>0、回答指向问题）
 Dockerfile         # 多阶段构建（依赖层缓存、非 root、健康检查）
 compose.yaml       # app + postgres 一键部署
 scripts/           # 契约测试入口（sh / ps1）
