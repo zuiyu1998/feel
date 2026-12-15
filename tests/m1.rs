@@ -65,7 +65,7 @@ async fn json_responses_declare_charset() {
 
 #[tokio::test]
 #[serial]
-async fn login_creates_user_with_default_profile() {
+async fn register_creates_user_and_logs_in() {
     let Some((_pool, app)) = setup(false).await else {
         common::skip_notice();
         return;
@@ -74,19 +74,20 @@ async fn login_creates_user_with_default_profile() {
     let (status, body) = send(
         &app,
         "POST",
-        "/api/v1/auth/login",
+        "/api/v1/auth/register",
         None,
-        Some(login_body_placeholder("13800001234")),
+        Some(json!({ "phone": "13800001234", "nickname": "用户1234" })),
     )
     .await;
 
-    assert_eq!(status, StatusCode::OK);
+    assert_eq!(status, StatusCode::CREATED, "{body}");
     assert_eq!(body["signedIn"], true);
     assert_eq!(body["user"]["nickname"], "用户1234");
     assert_eq!(body["user"]["initial"], "用");
+    assert_eq!(body["user"]["role"], "member");
     assert_eq!(body["user"]["communityId"], "c1");
     assert_eq!(body["user"]["commentCount"], 0);
-    assert!(body["user"]["nicknameChangedAt"].is_null());
+    assert!(!body["user"]["nicknameChangedAt"].is_null());
     assert!(
         common::is_iso_utc_millis(body["user"]["lastActiveAt"].as_str().unwrap()),
         "lastActiveAt 应为 ISO-8601 UTC 毫秒: {}",
@@ -95,7 +96,7 @@ async fn login_creates_user_with_default_profile() {
 
     let token = body["token"]
         .as_str()
-        .expect("登录响应应包含 token（G-14）");
+        .expect("注册响应应包含 token（G-14）");
     assert_eq!(token.len(), 64);
     let user_id = body["user"]["id"].as_str().unwrap().to_owned();
 
@@ -103,6 +104,51 @@ async fn login_creates_user_with_default_profile() {
     assert_eq!(status, StatusCode::OK);
     assert_eq!(session["signedIn"], true);
     assert_eq!(session["user"]["id"], user_id);
+
+    // 手机号 / 昵称冲突 → 409
+    let (status, body) = send(
+        &app,
+        "POST",
+        "/api/v1/auth/register",
+        None,
+        Some(json!({ "phone": "13800001234", "nickname": "另一个昵称" })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CONFLICT);
+    assert_eq!(body["code"], "phone_exists");
+
+    let (status, body) = send(
+        &app,
+        "POST",
+        "/api/v1/auth/register",
+        None,
+        Some(json!({ "phone": "13900001234", "nickname": "用户1234" })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CONFLICT);
+    assert_eq!(body["code"], "nickname_taken");
+
+    // 参数非法 → 400
+    let (status, body) = send(
+        &app,
+        "POST",
+        "/api/v1/auth/register",
+        None,
+        Some(json!({ "phone": "12345", "nickname": "用户1234" })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+    assert_eq!(body["code"], "invalid_phone");
+
+    let (status, _) = send(
+        &app,
+        "POST",
+        "/api/v1/auth/register",
+        None,
+        Some(json!({ "phone": "13900001234", "nickname": "短" })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
 }
 
 #[tokio::test]
@@ -163,6 +209,8 @@ async fn login_validates_optional_code() {
         return;
     };
 
+    common::register(&app, "13800001234", "用户1234").await;
+
     let (status, body) = send(
         &app,
         "POST",
@@ -207,13 +255,13 @@ async fn same_phone_maps_to_same_user() {
 
 #[tokio::test]
 #[serial]
-async fn nickname_collision_gets_stable_suffix() {
+async fn login_unknown_phone_is_404() {
     let Some((_pool, app)) = setup(false).await else {
         common::skip_notice();
         return;
     };
 
-    let (_, first) = send(
+    let (status, body) = send(
         &app,
         "POST",
         "/api/v1/auth/login",
@@ -221,20 +269,8 @@ async fn nickname_collision_gets_stable_suffix() {
         Some(json!({ "phone": "13800001234" })),
     )
     .await;
-    let (status, second) = send(
-        &app,
-        "POST",
-        "/api/v1/auth/login",
-        None,
-        Some(json!({ "phone": "13900001234" })),
-    )
-    .await;
-
-    assert_eq!(status, StatusCode::OK);
-    assert_eq!(first["user"]["nickname"], "用户1234");
-    let nickname = second["user"]["nickname"].as_str().unwrap();
-    assert_ne!(nickname, "用户1234");
-    assert!(nickname.starts_with("用户1234"), "冲突时加后缀: {nickname}");
+    assert_eq!(status, StatusCode::NOT_FOUND);
+    assert_eq!(body["code"], "account_not_found");
 }
 
 #[tokio::test]
@@ -280,8 +316,4 @@ async fn expired_or_unknown_token_is_guest() {
     assert_eq!(status, StatusCode::OK);
     assert_eq!(body["signedIn"], false);
     assert!(body["user"].is_null());
-}
-
-fn login_body_placeholder(phone: &str) -> Value {
-    json!({ "phone": phone })
 }

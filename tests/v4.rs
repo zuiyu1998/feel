@@ -15,16 +15,16 @@ async fn login_returns_role_and_promotes_operator() {
         return;
     };
 
-    // 普通手机号 → member
+    // 新注册用户 → member
     let (status, body) = send(
         &app,
         "POST",
-        "/api/v1/auth/login",
+        "/api/v1/auth/register",
         None,
-        Some(json!({ "phone": "13800009999" })),
+        Some(json!({ "phone": "13800009999", "nickname": "新来的" })),
     )
     .await;
-    assert_eq!(status, StatusCode::OK);
+    assert_eq!(status, StatusCode::CREATED);
     assert_eq!(body["user"]["role"], "member");
 
     // OPERATOR_PHONES 中的手机号 → operator

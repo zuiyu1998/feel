@@ -55,6 +55,12 @@ pub enum ApiError {
     /// 文件过大（契约 v4.3）。
     #[error("payload_too_large")]
     PayloadTooLarge,
+    /// 注册时手机号已存在（契约 v4.4）。
+    #[error("phone_exists")]
+    PhoneExists,
+    /// 登录未注册手机号（契约 v4.4）。
+    #[error("account_not_found")]
+    AccountNotFound,
     /// 其它参数校验失败：统一 `400 invalid_request`，message 说明具体原因。
     #[error("{0}")]
     Invalid(&'static str),
@@ -92,6 +98,8 @@ impl ApiError {
             ApiError::InvalidFile(_) => "invalid_file",
             ApiError::UnsupportedMediaType => "unsupported_media_type",
             ApiError::PayloadTooLarge => "payload_too_large",
+            ApiError::PhoneExists => "phone_exists",
+            ApiError::AccountNotFound => "account_not_found",
             ApiError::InvalidPhone => "invalid_phone",
             ApiError::InvalidCode => "invalid_code",
             ApiError::NotFound => "not_found",
@@ -107,7 +115,7 @@ impl ApiError {
         match self {
             ApiError::Unauthorized | ApiError::LikeRequiresLogin => StatusCode::UNAUTHORIZED,
             ApiError::Forbidden => StatusCode::FORBIDDEN,
-            ApiError::NotFound => StatusCode::NOT_FOUND,
+            ApiError::NotFound | ApiError::AccountNotFound => StatusCode::NOT_FOUND,
             ApiError::InvalidPhone
             | ApiError::InvalidCode
             | ApiError::InvalidRequest
@@ -116,7 +124,9 @@ impl ApiError {
             | ApiError::InvalidFile(_)
             | ApiError::Invalid(_)
             | ApiError::Json(_) => StatusCode::BAD_REQUEST,
-            ApiError::NicknameTaken | ApiError::NicknameLocked => StatusCode::CONFLICT,
+            ApiError::NicknameTaken | ApiError::NicknameLocked | ApiError::PhoneExists => {
+                StatusCode::CONFLICT
+            }
             ApiError::WorkLocked | ApiError::AlreadyPublished => StatusCode::CONFLICT,
             ApiError::AlreadyReported | ApiError::AlreadyResolved | ApiError::NotPublished => {
                 StatusCode::CONFLICT
@@ -146,6 +156,8 @@ impl ApiError {
             ApiError::InvalidFile(message) => message,
             ApiError::UnsupportedMediaType => "不支持的文件类型",
             ApiError::PayloadTooLarge => "文件过大",
+            ApiError::PhoneExists => "该手机号已注册",
+            ApiError::AccountNotFound => "账号不存在，请先注册",
             ApiError::AlreadyReported => "你已经举报过这条评论了",
             ApiError::AlreadyResolved => "该举报已经处理过了",
             ApiError::NotPublished => "作品当前不是已发布状态",

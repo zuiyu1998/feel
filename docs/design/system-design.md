@@ -344,7 +344,8 @@ HTTP 方法 / 路径 → 模块 → 权限（guest 可读 / member 才能写）�
 | 端点 | 模块 | 权限 | 关键逻辑 |
 | --- | --- | --- | --- |
 | `GET /session` | auth | guest | `signedIn` + 用户；无 token 返回 `{signedIn:false,user:null}` |
-| `POST /auth/login` | auth | guest | 校验手机号；`123456`（v1 mock）签发 token；首次登录自动建号（A-01）；响应额外带 `token`（G-14） |
+| `POST /auth/register` | auth | guest | 手机号 + 昵称注册，成功后自动登录；`409 phone_exists` / `409 nickname_taken`（v4.4） |
+| `POST /auth/login` | auth | guest | 已注册手机号 + `123456`（v1 mock）；未注册 `404 account_not_found`；响应带 `token`（G-14） |
 | `POST /auth/logout` | auth | member | 删除/失效当前 token → `204` |
 | `POST /auth/refresh` | auth | member | 轮换 token：旧 token 立即失效，返回新 `Session`（v4.1） |
 | `GET /me` | users | member | 资料 + `preview` + `wall` + `stats`（A-02） |
@@ -406,7 +407,9 @@ HTTP 方法 / 路径 → 模块 → 权限（guest 可读 / member 才能写）�
 
 ### 5.1 认证与会话
 
-1. `POST /auth/login`：校验手机号格式 → 查/建用户（A-01）→ 生成 32 字节随机 token，`sha256` 存库，明文只返回一次 → 返回 `Session{signedIn:true, user, token}`（token 为 G-14 的补充字段）。
+1. `POST /auth/register`：校验手机号格式与昵称（原样 2–20 字，控制字符替换为空格）→ 手机号 / 昵称唯一性（`409 phone_exists` / `409 nickname_taken`）→ 建用户（`nicknameChangedAt = now()`，即注册即占用 30 天改名额度）→ 签发 token → `201 Session`。
+   `POST /auth/login`：只接受已注册手机号（未注册 `404 account_not_found`），其余同下。
+   历史说明：v1–v4.3 采用「登录自动建号」，v4.4 起改为开放注册。
 2. 提取器 `MaybeUser`：读 `Authorization: Bearer`，查 `session_tokens`（`token_hash`，校验 `expires_at`），更新 `last_used_at`，注入 `CurrentUser`；`AuthUser` 在缺失时返回 401。
 3. `GET /session`：有有效 token 返回用户，否则 `{signedIn:false, user:null}`。
 4. `POST /auth/logout`：删除当前 token 行 → `204`。

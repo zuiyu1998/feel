@@ -73,7 +73,7 @@ async fn invalid_identifiers_are_rejected() {
     assert_eq!(status, StatusCode::BAD_REQUEST);
     assert_eq!(body["code"], "invalid_request");
 
-    // 昵称里的控制字符
+    // 昵称里的控制字符：替换为空格而不是报错（契约只限制长度）
     let (status, body) = send(
         &app,
         "PATCH",
@@ -82,8 +82,8 @@ async fn invalid_identifiers_are_rejected() {
         Some(json!({ "nickname": "林\u{0}间", "avatarColor": "#F97316" })),
     )
     .await;
-    assert_eq!(status, StatusCode::BAD_REQUEST);
-    assert_eq!(body["code"], "invalid_request");
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(body["nickname"], "林 间");
 
     // dev 接口的 body 标识
     let (status, body) = send(

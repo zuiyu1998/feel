@@ -4,13 +4,14 @@ Feel 社区服务端（Rust）。接口以 [docs/feel-contracts](docs/feel-contr
 
 ## 当前进度
 
-M1–M6 + P0/P1 + v2/v3/v4/v4.1/v4.2/v4.3 已完成：契约 v4.3 的 36 个路径 / 42 个操作全部实现（含文章上传）。
+M1–M6 + P0/P1 + v2/v3/v4 至 v4.4 已完成：契约 v4.4 的 37 个路径 / 43 个操作全部实现（含开放注册与文章上传）。
 
 | 端点 | 说明 |
 | --- | --- |
 | `GET /healthz` | 运维健康检查（不在契约内），DB 不通返回 503 |
 | `GET /api/v1/session` | 当前会话：`{ signedIn, user }`，游客可读 |
-| `POST /api/v1/auth/login` | 手机号登录（v1 固定验证码 `123456`），返回会话 + `token`（G-14） |
+| `POST /api/v1/auth/register` | 手机号 + 昵称注册，成功即登录；手机号/昵称重复 409（v4.4） |
+| `POST /api/v1/auth/login` | 已注册手机号登录（固定验证码 `123456`）；未注册 404 `account_not_found` |
 | `POST /api/v1/auth/logout` | 使当前 Bearer token 失效，返回 204 |
 | `POST /api/v1/auth/refresh` | 轮换 token：旧 token 立即失效，返回新 `Session`（含新 `token`） |
 | `DELETE /api/v1/me` | 注销账号：匿名化资料、失效全部会话、隐藏作品；手机号可重新注册 |
@@ -150,7 +151,7 @@ cargo test
 
 ## 契约测试（schemathesis）
 
-契约子模块 `docs/feel-contracts` 固定在 v4.3.0（commit `d1a2ef3`），直接对仓库里的 `openapi.yaml` 跑：
+契约子模块 `docs/feel-contracts` 包含 v4.4.0（commit `89e9661`），直接对仓库里的 `openapi.yaml` 跑：
 
 ```sh
 cargo run -- seed

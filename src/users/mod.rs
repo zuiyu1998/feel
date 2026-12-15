@@ -196,7 +196,7 @@ pub fn nickname_suffix(phone: &str, attempt: u8) -> String {
 pub fn initial_of(nickname: &str) -> String {
     nickname
         .chars()
-        .next()
+        .find(|character| !character.is_whitespace())
         .map(|first| first.to_uppercase().collect::<String>())
         .unwrap_or_else(|| "用".to_owned())
 }
@@ -212,6 +212,80 @@ pub const NICKNAME_MIN_CHARS: usize = 2;
 pub const NICKNAME_MAX_CHARS: usize = 20;
 /// 昵称修改冷却期（天）。
 pub const NICKNAME_COOLDOWN_DAYS: i64 = 30;
+
+/// 昵称校验：按原样 2–20 字（不 trim，保持与契约 minLength/maxLength 一致）。
+///
+/// 控制字符（含 NUL，PostgreSQL text 不接受）替换为空格而不是拒绝：
+/// 契约只限制长度，拒绝会让 schema-valid 请求得到 400。
+pub fn validate_nickname(value: &str) -> Result<String, ApiError> {
+    let length = value.chars().count();
+    if !(NICKNAME_MIN_CHARS..=NICKNAME_MAX_CHARS).contains(&length) {
+        return Err(ApiError::Invalid("昵称需 2–20 个字符"));
+    }
+    Ok(value
+        .chars()
+        .map(|character| {
+            if character.is_control() {
+                ' '
+            } else {
+                character
+            }
+        })
+        .collect())
+}
+
+/// 注册新用户（契约 v4.4）：手机号 + 昵称都唯一，成功后由调用方签发 token。
+pub async fn register(pool: &PgPool, phone: &str, nickname: &str) -> Result<UserRow, ApiError> {
+    let nickname = validate_nickname(nickname)?;
+    let initial = initial_of(&nickname);
+    let avatar_color = avatar_color_for(phone);
+    let id = new_user_id();
+
+    let mut tx = pool.begin().await?;
+
+    let phone_taken =
+        sqlx::query_scalar::<_, i32>("SELECT 1 FROM user_identities WHERE phone = $1")
+            .bind(phone)
+            .fetch_optional(&mut *tx)
+            .await?;
+    if phone_taken.is_some() {
+        return Err(ApiError::PhoneExists);
+    }
+
+    let inserted = sqlx::query(
+        "INSERT INTO users (id, nickname, initial, avatar_color, community_id, \
+                            nickname_changed_at) \
+         VALUES ($1, $2, $3, $4, $5, now())",
+    )
+    .bind(&id)
+    .bind(&nickname)
+    .bind(&initial)
+    .bind(&avatar_color)
+    .bind(DEFAULT_COMMUNITY_ID)
+    .execute(&mut *tx)
+    .await;
+
+    match inserted {
+        Ok(_) => {}
+        Err(error) if is_unique_violation(&error) => return Err(ApiError::NicknameTaken),
+        Err(error) => return Err(ApiError::Db(error)),
+    }
+
+    let identity = sqlx::query("INSERT INTO user_identities (user_id, phone) VALUES ($1, $2)")
+        .bind(&id)
+        .bind(phone)
+        .execute(&mut *tx)
+        .await;
+
+    match identity {
+        Ok(_) => {}
+        Err(error) if is_unique_violation(&error) => return Err(ApiError::PhoneExists),
+        Err(error) => return Err(ApiError::Db(error)),
+    }
+
+    tx.commit().await?;
+    find_by_id(pool, &id).await?.ok_or(ApiError::NotFound)
+}
 
 /// 把用户提升为 `operator`（登录时按 `OPERATOR_PHONES` 引导）。
 pub async fn promote_to_operator(pool: &PgPool, user_id: &str) -> Result<UserRow, sqlx::Error> {
@@ -294,14 +368,7 @@ pub async fn update_profile(
     nickname: &str,
     avatar_color: &str,
 ) -> Result<UserRow, ApiError> {
-    let nickname = nickname.trim();
-    let length = nickname.chars().count();
-    if !(NICKNAME_MIN_CHARS..=NICKNAME_MAX_CHARS).contains(&length) {
-        return Err(ApiError::Invalid("昵称需 2–20 个字符"));
-    }
-    if nickname.chars().any(char::is_control) {
-        return Err(ApiError::Invalid("昵称包含非法字符"));
-    }
+    let nickname = validate_nickname(nickname)?;
     if !AVATAR_COLORS.contains(&avatar_color) {
         return Err(ApiError::Invalid("头像颜色不在可选范围内"));
     }
@@ -315,7 +382,7 @@ pub async fn update_profile(
     }
 
     let initial = if renamed {
-        initial_of(nickname)
+        initial_of(&nickname)
     } else {
         user.initial.clone()
     };
@@ -327,7 +394,7 @@ pub async fn update_profile(
          WHERE id = $1",
     )
     .bind(&user.id)
-    .bind(nickname)
+    .bind(&nickname)
     .bind(&initial)
     .bind(avatar_color)
     .execute(pool)

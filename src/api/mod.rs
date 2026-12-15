@@ -35,7 +35,7 @@ pub mod dto;
 pub mod rate_limit;
 pub mod ts;
 
-pub use dto::{Health, LoginRequest, Session};
+pub use dto::{Health, LoginRequest, RegisterRequest, Session};
 
 #[derive(Clone)]
 pub struct AppState {
@@ -55,6 +55,7 @@ impl AppState {
 pub fn router(state: AppState) -> Router {
     let api = Router::new()
         .route("/session", get(get_session))
+        .route("/auth/register", post(register))
         .route("/auth/login", post(login))
         .route("/auth/refresh", post(refresh))
         .route("/auth/logout", post(logout))
@@ -321,7 +322,9 @@ async fn login(
         return Err(ApiError::InvalidCode);
     }
 
-    let mut user = users::find_or_create_by_phone(&state.pool, &phone).await?;
+    let mut user = users::find_by_phone(&state.pool, &phone)
+        .await?
+        .ok_or(ApiError::AccountNotFound)?;
     if state
         .config
         .operator_phones
@@ -338,6 +341,35 @@ async fn login(
         user: Some(user.into_dto()),
         token: Some(token),
     }))
+}
+
+/// `POST /auth/register`：手机号 + 昵称注册，成功后自动登录（契约 v4.4）。
+async fn register(
+    State(state): State<AppState>,
+    ApiJson(request): ApiJson<RegisterRequest>,
+) -> Result<(StatusCode, Json<Session>), ApiError> {
+    let phone = auth::normalize_phone(&request.phone)?;
+    let mut user = users::register(&state.pool, &phone, &request.nickname).await?;
+
+    if state
+        .config
+        .operator_phones
+        .iter()
+        .any(|value| value == &phone)
+        && user.role != users::UserRole::Operator
+    {
+        user = users::promote_to_operator(&state.pool, &user.id).await?;
+    }
+
+    let token = auth::issue_token(&state.pool, &user.id, state.config.token_ttl_days).await?;
+    Ok((
+        StatusCode::CREATED,
+        Json(Session {
+            signed_in: true,
+            user: Some(user.into_dto()),
+            token: Some(token),
+        }),
+    ))
 }
 
 /// `POST /auth/refresh`：轮换 token（旧 token 立即失效，契约 v4.1）。

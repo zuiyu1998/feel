@@ -9,7 +9,27 @@ use serde_json::{Value, json};
 use serial_test::serial;
 use sqlx::PgPool;
 
+/// setup(false) 会清空用户表，这里先注册（已存在则登录）。
 async fn login(app: &axum::Router, phone: &str) -> Value {
+    let suffix: String = phone
+        .chars()
+        .rev()
+        .take(4)
+        .collect::<String>()
+        .chars()
+        .rev()
+        .collect();
+    let (status, body) = send(
+        app,
+        "POST",
+        "/api/v1/auth/register",
+        None,
+        Some(json!({ "phone": phone, "nickname": format!("测试用户{suffix}") })),
+    )
+    .await;
+    if status == StatusCode::CREATED {
+        return body;
+    }
     let (status, body) = send(
         app,
         "POST",
@@ -18,7 +38,7 @@ async fn login(app: &axum::Router, phone: &str) -> Value {
         Some(json!({ "phone": phone })),
     )
     .await;
-    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(status, StatusCode::OK, "登录失败: {body}");
     body
 }
 
@@ -50,7 +70,7 @@ async fn refresh_rotates_token_and_invalidates_old() {
         return;
     };
 
-    let login_body = login(&app, "13800001234").await;
+    let login_body = login(&app, "13800000001").await;
     let old_token = login_body["token"].as_str().unwrap().to_owned();
     let user_id = login_body["user"]["id"].as_str().unwrap().to_owned();
     let old_expiry = token_expiry(&pool, &old_token).await.unwrap();
@@ -104,7 +124,7 @@ async fn expired_token_cannot_refresh() {
         return;
     };
 
-    let body = login(&app, "13800001234").await;
+    let body = login(&app, "13800000001").await;
     let token = body["token"].as_str().unwrap().to_owned();
 
     sqlx::query(
@@ -128,7 +148,7 @@ async fn concurrent_refresh_only_one_wins() {
         return;
     };
 
-    let body = login(&app, "13800001234").await;
+    let body = login(&app, "13800000001").await;
     let token = body["token"].as_str().unwrap().to_owned();
 
     let (first, second) = {
@@ -158,7 +178,7 @@ async fn logout_after_refresh_invalidates_new_token() {
         return;
     };
 
-    let body = login(&app, "13800001234").await;
+    let body = login(&app, "13800000001").await;
     let old_token = body["token"].as_str().unwrap().to_owned();
 
     let (status, body) = refresh(&app, Some(&old_token)).await;

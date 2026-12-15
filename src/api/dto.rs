@@ -55,6 +55,14 @@ pub struct Session {
     pub token: Option<String>,
 }
 
+/// `POST /auth/register` 请求体（契约 v4.4）。
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RegisterRequest {
+    pub phone: String,
+    pub nickname: String,
+}
+
 /// `POST /auth/login` 请求体。契约只强制 `phone`；`code` 是 G-14 的补充字段。
 #[derive(Debug, Deserialize)]
 #[serde(rename_all = "camelCase")]

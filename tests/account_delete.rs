@@ -66,8 +66,8 @@ async fn delete_anonymizes_user_and_hides_works() {
     assert_eq!(status, StatusCode::OK);
     assert_eq!(badge["article"]["title"], "街角的手风琴");
 
-    // 手机号可以重新注册，得到全新账号（member、无作品）
-    let (_, new_session) = send(
+    // 手机号解绑：登录返回 404，可重新注册为新账号
+    let (status, body) = send(
         &app,
         "POST",
         "/api/v1/auth/login",
@@ -75,6 +75,18 @@ async fn delete_anonymizes_user_and_hides_works() {
         Some(json!({ "phone": "13800000004" })),
     )
     .await;
+    assert_eq!(status, StatusCode::NOT_FOUND);
+    assert_eq!(body["code"], "account_not_found");
+
+    let (status, new_session) = send(
+        &app,
+        "POST",
+        "/api/v1/auth/register",
+        None,
+        Some(json!({ "phone": "13800000004", "nickname": "用户0004" })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CREATED, "{new_session}");
     assert_ne!(new_session["user"]["id"], "u4");
     assert_eq!(new_session["user"]["role"], "member");
     assert_eq!(new_session["user"]["nickname"], "用户0004");

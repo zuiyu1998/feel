@@ -99,7 +99,24 @@ pub async fn send(
     (status, value)
 }
 
-/// 用手机号登录，返回 (user_id, token)。
+/// 注册新用户，返回 (user_id, token)。
+pub async fn register(app: &Router, phone: &str, nickname: &str) -> (String, String) {
+    let (status, body) = send(
+        app,
+        "POST",
+        "/api/v1/auth/register",
+        None,
+        Some(json!({ "phone": phone, "nickname": nickname })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CREATED, "注册失败: {body}");
+    (
+        body["user"]["id"].as_str().unwrap().to_owned(),
+        body["token"].as_str().unwrap().to_owned(),
+    )
+}
+
+/// 用手机号登录，返回 (user_id, token)；未注册时自动注册（测试便利）。
 pub async fn login(app: &Router, phone: &str) -> (String, String) {
     let (status, body) = send(
         app,
@@ -109,6 +126,19 @@ pub async fn login(app: &Router, phone: &str) -> (String, String) {
         Some(json!({ "phone": phone })),
     )
     .await;
+    if status == StatusCode::NOT_FOUND {
+        let suffix: String = phone
+            .chars()
+            .filter(char::is_ascii_digit)
+            .rev()
+            .take(4)
+            .collect::<String>()
+            .chars()
+            .rev()
+            .collect();
+        let nickname = format!("测试用户{suffix}");
+        return register(app, phone, &nickname).await;
+    }
     assert_eq!(status, StatusCode::OK, "登录失败: {body}");
     (
         body["user"]["id"].as_str().unwrap().to_owned(),
