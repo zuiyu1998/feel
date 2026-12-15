@@ -13,6 +13,7 @@ pub mod db;
 pub mod dev;
 pub mod error;
 pub mod jobs;
+pub mod media;
 pub mod reactions;
 pub mod reports;
 pub mod seed;

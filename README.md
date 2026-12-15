@@ -4,7 +4,7 @@ Feel 社区服务端（Rust）。接口以 [docs/feel-contracts](docs/feel-contr
 
 ## 当前进度
 
-M1–M6 + P0/P1 + v2/v3/v4/v4.1/v4.2 已完成：契约 v4.2 的 33 个路径 / 39 个操作全部实现（含角色体系、作品举报、token 刷新与账号注销）。
+M1–M6 + P0/P1 + v2/v3/v4/v4.1/v4.2/v4.3 已完成：契约 v4.3 的 36 个路径 / 42 个操作全部实现（含文章上传）。
 
 | 端点 | 说明 |
 | --- | --- |
@@ -19,6 +19,9 @@ M1–M6 + P0/P1 + v2/v3/v4/v4.1/v4.2 已完成：契约 v4.2 的 33 个路径 / 
 | `GET /api/v1/community/works/recommended` | 推荐（WorkSummary 带统计），热度 = 去重阅读 + 收藏 × 5，最多 20 |
 | `GET /api/v1/works/{id}` | 作品详情：作者、统计、我的收藏/点赞态；草稿仅作者可见 |
 | `POST /api/v1/works` | 创建草稿（标题 1–100 字、正文 ≤20000 字、视频需时长） |
+| `POST /api/v1/works/import` | 上传 Markdown / 纯文本生成草稿（首行标题 + 正文，≤256KB） |
+| `POST /api/v1/media` | 上传图片（png/jpeg/webp/gif，默认 ≤5MB），返回 `{id,url,mime,size}` |
+| `GET /api/v1/media/{id}` | 公开读取图片（长缓存） |
 | `PATCH /api/v1/works/{id}` | 编辑自己的草稿；已发布返回 409 `work_locked` |
 | `POST /api/v1/works/{id}/publish` | 发布草稿；重复发布 409 `already_published` |
 | `POST /api/v1/works/{id}/unpublish` | 下架（published → draft，`publishedAt` 置空） |
@@ -69,6 +72,8 @@ M1–M6 + P0/P1 + v2/v3/v4/v4.1/v4.2 已完成：契约 v4.2 的 33 个路径 / 
 | `RATE_LIMIT_PER_MINUTE` | | `120` | 每 token/IP 每分钟请求上限；`0` 关闭限流 |
 | `UV_DAY_TZ` | | `UTC` | UV 归日时区（固定偏移，如 `+08:00`） |
 | `OPERATOR_PHONES` | | 空 | 逗号分隔手机号，登录时提升为 `operator`（运营引导） |
+| `MEDIA_DIR` | | `./data/media` | 上传图片存放目录 |
+| `MEDIA_MAX_BYTES` | | `5242880` | 单张图片上限（字节） |
 | `ENABLE_DEV_API` | | `false` | `/dev/*` 演示接口开关（M6 接入） |
 | `RUST_LOG` | | `info,feel=debug` | 日志级别 |
 
@@ -141,11 +146,11 @@ cargo test
 
 未设置 `TEST_DATABASE_URL` 时集成测试打印提示并跳过。
 
-当前：35 个单元测试 + 94 个集成测试（`tests/m1.rs`~`m6.rs`、`publish.rs`、`p1.rs`、`v2.rs`、`v3.rs`、`v4.rs`、`refresh.rs`、`account_delete.rs`），`cargo clippy --all-targets` 无告警。
+当前：37 个单元测试 + 101 个集成测试（`tests/m1.rs`~`m6.rs`、`publish.rs`、`p1.rs`、`v2.rs`、`v3.rs`、`v4.rs`、`refresh.rs`、`account_delete.rs`、`media.rs`），`cargo clippy --all-targets` 无告警。
 
 ## 契约测试（schemathesis）
 
-契约子模块 `docs/feel-contracts` 已包含 v4.2.0（commit `1cd28d6`），直接对仓库里的 `openapi.yaml` 跑：
+契约子模块 `docs/feel-contracts` 固定在 v4.3.0（commit `d1a2ef3`），直接对仓库里的 `openapi.yaml` 跑：
 
 ```sh
 cargo run -- seed
@@ -202,6 +207,7 @@ tests/v3.rs        # 评论点赞/编辑/举报、作品下架/删除、举报�
 tests/v4.rs        # 用户角色体系、作品举报、角色变更
 tests/refresh.rs   # token 刷新（轮换 / 过期 / 并发 / 登出）
 tests/account_delete.rs # 用户注销（匿名化 / 作品隐藏 / 手机号重注册）
+tests/media.rs     # 图片上传/读取、Markdown 导入、封面引用上传文件
 Dockerfile         # 多阶段构建（依赖层缓存、非 root、健康检查）
 compose.yaml       # app + postgres 一键部署
 scripts/           # 契约测试入口（sh / ps1）

@@ -530,6 +530,57 @@ pub async fn toggle_like(pool: &PgPool, work_id: &str, user_id: &str) -> Result<
     Ok(liked)
 }
 
+/// 导入文章正文上限（契约 v4.3：`POST /works/import`）。
+pub const IMPORT_MAX_CHARS: usize = 20_000;
+
+/// 从 Markdown / 纯文本生成草稿：首个非空行作为标题，其余作为正文。
+pub async fn import_markdown(
+    pool: &PgPool,
+    author_id: &str,
+    content: &str,
+) -> Result<WorkRow, ApiError> {
+    let content = content.strip_prefix('\u{feff}').unwrap_or(content);
+
+    let mut title: Option<String> = None;
+    let mut body_lines: Vec<&str> = Vec::new();
+    for line in content.lines() {
+        if title.is_none() {
+            let trimmed = line.trim();
+            if trimmed.is_empty() {
+                continue;
+            }
+            let heading = trimmed.trim_start_matches('#').trim();
+            if heading.is_empty() {
+                continue;
+            }
+            title = Some(heading.to_owned());
+        } else {
+            body_lines.push(line);
+        }
+    }
+
+    let title = title.ok_or(ApiError::InvalidFile("文件内容为空"))?;
+    let body = body_lines.join("\n");
+    let body = body.trim();
+    if body.chars().count() > IMPORT_MAX_CHARS {
+        return Err(ApiError::InvalidFile("正文超过 20000 字"));
+    }
+
+    create_draft(
+        pool,
+        author_id,
+        DraftInput {
+            title,
+            body: body.to_owned(),
+            kind: WorkKind::Article,
+            cover_color: "#E5E7EB".to_owned(),
+            cover_url: None,
+            duration_seconds: None,
+        },
+    )
+    .await
+}
+
 /// 创建草稿的输入（契约 v1.2 `POST /works`）。
 #[derive(Debug, Clone)]
 pub struct DraftInput {
@@ -751,7 +802,9 @@ fn validate_cover_url(value: Option<&str>) -> Result<Option<String>, ApiError> {
     }
     let valid = url.chars().count() <= COVER_URL_MAX_CHARS
         && !url.chars().any(char::is_control)
-        && (url.starts_with("http://") || url.starts_with("https://"));
+        && (url.starts_with("http://")
+            || url.starts_with("https://")
+            || url.starts_with("/media/"));
     if !valid {
         return Err(ApiError::Invalid("封面地址必须是 http(s) 链接"));
     }

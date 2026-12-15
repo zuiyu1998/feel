@@ -298,6 +298,8 @@ async fn rate_limit_returns_429() {
         rate_limit_per_minute: 2,
         uv_day_offset_minutes: 0,
         operator_phones: Vec::new(),
+        media_dir: std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("target"),
+        media_max_bytes: 5 * 1024 * 1024,
     };
     let app = rate_limited_app(&config, pool);
 

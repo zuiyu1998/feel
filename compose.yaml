@@ -39,8 +39,12 @@ services:
       OPERATOR_PHONES: ${OPERATOR_PHONES:-}
       UV_DAY_TZ: ${UV_DAY_TZ:-UTC}
       RATE_LIMIT_PER_MINUTE: ${RATE_LIMIT_PER_MINUTE:-120}
+      MEDIA_DIR: /data/media
+      MEDIA_MAX_BYTES: ${MEDIA_MAX_BYTES:-5242880}
     ports:
       - "${FEEL_PORT:-8080}:8080"
+    volumes:
+      - media:/data/media
     healthcheck:
       test: ["CMD", "curl", "-fsS", "http://127.0.0.1:8080/healthz"]
       interval: 10s
@@ -50,3 +54,4 @@ services:
 
 volumes:
   pgdata:
+  media:

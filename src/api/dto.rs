@@ -64,6 +64,16 @@ pub struct LoginRequest {
     pub code: Option<String>,
 }
 
+/// `#/components/schemas/Media`（契约 v4.3）
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Media {
+    pub id: String,
+    pub url: String,
+    pub mime: String,
+    pub size: i64,
+}
+
 /// `#/components/schemas/Work`
 #[derive(Debug, Serialize)]
 #[serde(rename_all = "camelCase")]

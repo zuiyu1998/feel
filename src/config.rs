@@ -22,6 +22,10 @@ pub struct Config {
     pub uv_day_offset_minutes: i32,
     /// 登录时提升为 operator 的手机号（运营账号引导）。
     pub operator_phones: Vec<String>,
+    /// 媒体文件存放目录（封面 / 正文配图）。
+    pub media_dir: std::path::PathBuf,
+    /// 单张图片大小上限（字节）。
+    pub media_max_bytes: u64,
 }
 
 #[derive(Debug, thiserror::Error)]
@@ -102,6 +106,18 @@ impl Config {
             None => 120,
         };
 
+        let media_dir = match get("MEDIA_DIR") {
+            Some(value) if !value.trim().is_empty() => std::path::PathBuf::from(value.trim()),
+            _ => std::path::PathBuf::from("./data/media"),
+        };
+        let media_max_bytes = match get("MEDIA_MAX_BYTES") {
+            Some(value) => value.parse().map_err(|_| ConfigError::Invalid {
+                name: "MEDIA_MAX_BYTES",
+                value,
+            })?,
+            None => 5 * 1024 * 1024,
+        };
+
         let operator_phones = get("OPERATOR_PHONES")
             .map(|value| {
                 value
@@ -132,6 +148,8 @@ impl Config {
             rate_limit_per_minute,
             uv_day_offset_minutes,
             operator_phones,
+            media_dir,
+            media_max_bytes,
         })
     }
 }

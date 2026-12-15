@@ -1,7 +1,7 @@
 //! 作品相关的 HTTP handler（M2：社区列表、推荐、详情、UV、收藏、点赞）。
 
 use axum::Json;
-use axum::extract::State;
+use axum::extract::{Multipart, State};
 use axum::http::StatusCode;
 
 use crate::api::ApiJson;
@@ -54,6 +54,47 @@ pub async fn update_work(
     };
     let work = works::update_draft(&state.pool, &id, &user.id, patch).await?;
     Ok(Json(work.into()))
+}
+
+/// `POST /works/import`：上传 Markdown / 纯文本生成草稿（契约 v4.3）。
+pub async fn import_work(
+    State(state): State<AppState>,
+    AuthUser(user): AuthUser,
+    mut multipart: Multipart,
+) -> Result<(StatusCode, Json<Work>), ApiError> {
+    const IMPORT_MAX_BYTES: usize = 256 * 1024;
+
+    let mut found: Option<(Option<String>, axum::body::Bytes)> = None;
+    while let Some(field) = multipart
+        .next_field()
+        .await
+        .map_err(|_| ApiError::InvalidFile("表单解析失败"))?
+    {
+        if field.name() == Some("file") {
+            let mime = field.content_type().map(str::to_owned);
+            let bytes = field
+                .bytes()
+                .await
+                .map_err(|_| ApiError::InvalidFile("文件读取失败"))?;
+            found = Some((mime, bytes));
+            break;
+        }
+    }
+
+    let Some((mime, bytes)) = found else {
+        return Err(ApiError::InvalidFile("缺少 file 字段"));
+    };
+    if bytes.len() > IMPORT_MAX_BYTES {
+        return Err(ApiError::PayloadTooLarge);
+    }
+    // 客户端声明的 MIME 不可靠（.md 常被传成 application/octet-stream），
+    // 这里只校验大小与 UTF-8，内容是否可读由正文解析决定。
+    let _ = mime;
+
+    let content = String::from_utf8(bytes.to_vec())
+        .map_err(|_| ApiError::InvalidFile("文件必须是 UTF-8 编码"))?;
+    let work = works::import_markdown(&state.pool, &user.id, &content).await?;
+    Ok((StatusCode::CREATED, Json(work.into())))
 }
 
 /// `POST /works/{id}/unpublish`：下架自己的作品（契约 v3.0）。

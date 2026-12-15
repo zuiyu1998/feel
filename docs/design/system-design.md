@@ -291,6 +291,15 @@ CREATE TABLE activity_events (
 );
 CREATE INDEX activity_user_time_idx ON activity_events (user_id, at DESC);
 
+CREATE TABLE media (
+    id         text PRIMARY KEY,
+    owner_id   text NOT NULL REFERENCES users(id),
+    file_name  text NOT NULL,
+    mime       text NOT NULL,
+    size_bytes bigint NOT NULL,
+    created_at timestamptz NOT NULL DEFAULT now()
+);
+
 CREATE TABLE session_tokens (
     token_hash   bytea PRIMARY KEY,                            -- sha256(token)
     user_id      text NOT NULL REFERENCES users(id),
@@ -359,6 +368,9 @@ HTTP 方法 / 路径 → 模块 → 权限（guest 可读 / member 才能写）�
 | `PUT /comments/{id}/like` | comments | member | 幂等点赞切换，返回 `{liked}`（v3） |
 | `POST /comments/{id}/reports` | reports | member | 举报评论，重复 pending → `409 already_reported`（v3） |
 | `POST /works/{id}/reports` | reports | member | 举报作品（v4） |
+| `POST /works/import` | works | member | 上传 Markdown / 纯文本生成草稿（v4.3） |
+| `POST /media` | media | member | 上传图片（png/jpeg/webp/gif），返回 `Media`（v4.3） |
+| `GET /media/{id}` | media | guest | 公开读取图片，`Cache-Control: immutable`（v4.3） |
 | `POST /works/{id}/unpublish` | works | member | published → draft，`publishedAt` 置空；非已发布 `409 not_published`（v3） |
 | `DELETE /works/{id}` | works | member | 软删除，之后任何读取 404（v3） |
 | `GET /moderation/reports` | reports | operator | 举报列表，`X-Moderator-Token` 鉴权（v3） |
@@ -519,6 +531,18 @@ PATCH /me { nickname, avatarColor }
   状态 `resolved`）；处理写入 `reviewedAt` 与可选 `note`，重复处理返回 `409 already_resolved`。
 - 运营删除评论会按明细回填评论计数，避免 `commentCount` / `repliesReceived` 漂移。
 
+### 5.13 文章上传（契约 v4.3）
+
+**媒体（图片）**：`POST /media` 接收 multipart `file`，按**文件头**识别 png / jpeg / webp / gif
+（不信任客户端声明的 Content-Type；声明与文件头不一致返回 415），上限 `MEDIA_MAX_BYTES`（默认 5MB），
+文件存 `MEDIA_DIR`（默认 `./data/media`）、元数据存 `media` 表；返回 `{id, url, mime, size}`。
+`GET /media/{id}` 公开读取，带 `Cache-Control: public, max-age=31536000, immutable`；
+id 只允许字母数字与下划线，避免路径穿越。作品 `coverUrl` 可直接使用返回的 `/media/{id}`。
+
+**文章文件导入**：`POST /works/import` 接收 multipart `file`（Markdown / 纯文本，≤256KB、必须 UTF-8），
+首个非空行作为标题（去掉 `# ` 前缀），其余作为正文（≤20000 字），生成 `draft` 后走正常编辑/发布链路。
+客户端声明的 MIME 不做限制（.md 常被传成 `application/octet-stream`），以 UTF-8 与正文校验为准。
+
 ### 5.12 用户注销（契约 v4.2）
 
 `DELETE /me` 在一个事务里完成：
@@ -582,6 +606,8 @@ POST /works/{id}/publish  → draft → published，写 published_at；重复发
 | `SMS_MOCK_CODE` | `123456` | v1 固定验证码，v1.1 接真实短信 |
 | `TOKEN_TTL_DAYS` | `30` | 会话 token 有效期（天） |
 | `RUST_LOG` | `info,feel=debug` | 日志级别 |
+| `MEDIA_DIR` | `./data/media` | 上传图片存放目录 |
+| `MEDIA_MAX_BYTES` | `5242880` | 单张图片上限（字节） |
 
 UV 的「天」按 `UV_DAY_TZ` 归日（默认 UTC，例如 `+08:00`），与 T+1 派发时刻口径一致。
 

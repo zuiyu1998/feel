@@ -3,7 +3,9 @@
 use std::net::SocketAddr;
 use std::sync::Arc;
 
-use axum::extract::{ConnectInfo, FromRequest, FromRequestParts, Path, Request, State};
+use axum::extract::{
+    ConnectInfo, DefaultBodyLimit, FromRequest, FromRequestParts, Path, Request, State,
+};
 use axum::http::header::{AUTHORIZATION, CONTENT_TYPE};
 use axum::http::request::Parts;
 use axum::http::{HeaderMap, HeaderValue, StatusCode};
@@ -21,6 +23,7 @@ use crate::badges::handler as badges_handler;
 use crate::comments::handler as comments_handler;
 use crate::config::Config;
 use crate::error::ApiError;
+use crate::media::handler as media_handler;
 use crate::reactions::handler as reactions_handler;
 use crate::reports::handler as reports_handler;
 use crate::users;
@@ -76,6 +79,9 @@ pub fn router(state: AppState) -> Router {
             get(works_handler::recommended_works),
         )
         .route("/works", post(works_handler::create_work))
+        .route("/works/import", post(works_handler::import_work))
+        .route("/media", post(media_handler::upload))
+        .route("/media/{id}", get(media_handler::get))
         .route(
             "/works/{id}",
             get(works_handler::get_work)
@@ -129,6 +135,7 @@ pub fn router(state: AppState) -> Router {
     Router::new()
         .route("/healthz", get(healthz))
         .nest("/api/v1", api)
+        .layer(DefaultBodyLimit::disable())
         .layer(axum::middleware::map_response(with_json_charset))
         .layer(axum::middleware::from_fn(buffer_request_body))
         .layer(axum::middleware::from_fn(move |request, next| {
@@ -140,7 +147,7 @@ pub fn router(state: AppState) -> Router {
 }
 
 /// 请求体上限（与 axum 默认 JSON 限制一致）。
-const BODY_LIMIT_BYTES: usize = 2 * 1024 * 1024;
+const BODY_LIMIT_BYTES: usize = 8 * 1024 * 1024;
 
 /// 按 token（优先）或来源 IP 做固定窗口限流；`/healthz` 不限。
 async fn rate_limit_request(

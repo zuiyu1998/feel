@@ -46,6 +46,15 @@ pub enum ApiError {
     /// 下架非已发布作品（契约 v3.0）。
     #[error("not_published")]
     NotPublished,
+    /// 上传文件不合法（契约 v4.3）。
+    #[error("{0}")]
+    InvalidFile(&'static str),
+    /// 文件类型不支持（契约 v4.3）。
+    #[error("unsupported_media_type")]
+    UnsupportedMediaType,
+    /// 文件过大（契约 v4.3）。
+    #[error("payload_too_large")]
+    PayloadTooLarge,
     /// 其它参数校验失败：统一 `400 invalid_request`，message 说明具体原因。
     #[error("{0}")]
     Invalid(&'static str),
@@ -80,6 +89,9 @@ impl ApiError {
             ApiError::AlreadyReported => "already_reported",
             ApiError::AlreadyResolved => "already_resolved",
             ApiError::NotPublished => "not_published",
+            ApiError::InvalidFile(_) => "invalid_file",
+            ApiError::UnsupportedMediaType => "unsupported_media_type",
+            ApiError::PayloadTooLarge => "payload_too_large",
             ApiError::InvalidPhone => "invalid_phone",
             ApiError::InvalidCode => "invalid_code",
             ApiError::NotFound => "not_found",
@@ -101,6 +113,7 @@ impl ApiError {
             | ApiError::InvalidRequest
             | ApiError::CommentEmpty
             | ApiError::CommentTooLong
+            | ApiError::InvalidFile(_)
             | ApiError::Invalid(_)
             | ApiError::Json(_) => StatusCode::BAD_REQUEST,
             ApiError::NicknameTaken | ApiError::NicknameLocked => StatusCode::CONFLICT,
@@ -109,6 +122,8 @@ impl ApiError {
                 StatusCode::CONFLICT
             }
             ApiError::RateLimited => StatusCode::TOO_MANY_REQUESTS,
+            ApiError::UnsupportedMediaType => StatusCode::UNSUPPORTED_MEDIA_TYPE,
+            ApiError::PayloadTooLarge => StatusCode::PAYLOAD_TOO_LARGE,
             ApiError::Db(_) => StatusCode::INTERNAL_SERVER_ERROR,
         }
     }
@@ -128,6 +143,9 @@ impl ApiError {
             ApiError::WorkLocked => "作品已发布，不能再编辑",
             ApiError::AlreadyPublished => "作品已经发布过了",
             ApiError::RateLimited => "请求过于频繁",
+            ApiError::InvalidFile(message) => message,
+            ApiError::UnsupportedMediaType => "不支持的文件类型",
+            ApiError::PayloadTooLarge => "文件过大",
             ApiError::AlreadyReported => "你已经举报过这条评论了",
             ApiError::AlreadyResolved => "该举报已经处理过了",
             ApiError::NotPublished => "作品当前不是已发布状态",

@@ -22,7 +22,15 @@ pub fn skip_notice() {
 }
 
 /// `with_seed = true` 时清库并写入演示数据（4 位用户、5 篇已发布作品、1 篇草稿）。
+static INIT_TRACING: std::sync::Once = std::sync::Once::new();
+
 pub async fn setup(with_seed: bool) -> Option<(PgPool, Router)> {
+    INIT_TRACING.call_once(|| {
+        let _ = tracing_subscriber::fmt()
+            .with_env_filter(tracing_subscriber::EnvFilter::from_default_env())
+            .with_test_writer()
+            .try_init();
+    });
     let url = database_url()?;
     let pool = PgPool::connect(&url).await.ok()?;
     feel::db::migrate(&pool).await.ok()?;
@@ -48,6 +56,11 @@ pub async fn setup(with_seed: bool) -> Option<(PgPool, Router)> {
         rate_limit_per_minute: 0,
         uv_day_offset_minutes: 0,
         operator_phones: vec!["13800000001".to_owned()],
+        media_dir: std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+            .join("target")
+            .join("test-media")
+            .join(uuid::Uuid::new_v4().simple().to_string()),
+        media_max_bytes: 5 * 1024 * 1024,
     };
     let app = router(AppState::new(config, pool.clone()));
     Some((pool, app))
