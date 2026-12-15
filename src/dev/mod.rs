@@ -77,9 +77,11 @@ pub async fn switch_user(pool: &sqlx::PgPool, user_id: &str) -> Result<Session, 
         .ok_or(ApiError::NotFound)?;
     let token =
         crate::auth::issue_token(pool, &user.id, crate::auth::DEFAULT_TOKEN_TTL_DAYS).await?;
+    let permissions = user.role.permissions().to_vec();
     Ok(Session {
         signed_in: true,
         user: Some(user.into_dto()),
         token: Some(token),
+        permissions,
     })
 }

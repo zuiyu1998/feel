@@ -10,7 +10,7 @@ use time::{Duration, OffsetDateTime};
 
 use crate::api::AppState;
 use crate::error::ApiError;
-use crate::users::{self, UserRole, UserRow};
+use crate::users::{self, UserRow};
 
 /// 会话 token 的有效期（天），见 system-design.md §5.1。
 pub const DEFAULT_TOKEN_TTL_DAYS: i64 = 30;
@@ -211,7 +211,7 @@ impl FromRequestParts<AppState> for Operator {
         state: &AppState,
     ) -> Result<Self, Self::Rejection> {
         let AuthUser(user) = AuthUser::from_request_parts(parts, state).await?;
-        if user.role == UserRole::Operator {
+        if user.role.can_manage_roles() {
             Ok(Operator(user))
         } else {
             Err(ApiError::Forbidden)

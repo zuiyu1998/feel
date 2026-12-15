@@ -1,13 +1,14 @@
 //! 用户资料与我的主页 HTTP handler（M4）。
 
 use axum::Json;
-use axum::extract::State;
+use axum::extract::{RawQuery, State};
 use axum::http::StatusCode;
 
 use crate::api::ApiJson;
 use crate::api::AppState;
+use crate::api::cursor::{page_from_pairs, parse_query, query_value};
 use crate::api::dto::{Badge, MyProfile, UpdateProfileRequest, User};
-use crate::auth::AuthUser;
+use crate::auth::{AuthUser, Operator};
 use crate::badges;
 use crate::error::ApiError;
 use crate::users;
@@ -40,6 +41,42 @@ pub async fn my_badges(
 ) -> Result<Json<Vec<Badge>>, ApiError> {
     let rows = badges::for_user(&state.pool, &user.id, badges::MAX_BADGES).await?;
     Ok(Json(rows.into_iter().map(Badge::from).collect()))
+}
+
+/// `GET /moderation/users?role=&limit=&cursor=`：用户列表（需 `roles:manage`，即 operator）。
+pub async fn list_users(
+    State(state): State<AppState>,
+    Operator(_operator): Operator,
+    RawQuery(raw): RawQuery,
+) -> Result<Json<Vec<User>>, ApiError> {
+    let pairs = parse_query(raw.as_deref());
+    let role = match query_value(&pairs, "role") {
+        Some(Some(value)) if !value.is_empty() => Some(
+            users::UserRole::parse(value.as_str()).ok_or(ApiError::Invalid(
+                "role 只能是 member / moderator / operator",
+            ))?,
+        ),
+        _ => None,
+    };
+
+    let query = page_from_pairs(&pairs)?;
+    let limit = query.limit(Some(50))?.unwrap_or(50);
+    let before = match query.cursor_id() {
+        Some(id) => match users::cursor_time(&state.pool, id).await? {
+            Some(at) => Some((at, id.to_owned())),
+            None => return Ok(Json(Vec::new())),
+        },
+        None => None,
+    };
+
+    let rows = users::list(
+        &state.pool,
+        role,
+        limit,
+        before.as_ref().map(|(at, id)| (*at, id.as_str())),
+    )
+    .await?;
+    Ok(Json(rows.into_iter().map(User::from).collect()))
 }
 
 /// `DELETE /me`：注销当前账号（匿名化 + 失效会话 + 软删除作品）。

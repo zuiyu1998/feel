@@ -53,6 +53,7 @@ pub struct Session {
     pub user: Option<User>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub token: Option<String>,
+    pub permissions: Vec<crate::users::Permission>,
 }
 
 /// `POST /auth/register` 请求体（契约 v4.4）。

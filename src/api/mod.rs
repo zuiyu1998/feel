@@ -120,6 +120,7 @@ pub fn router(state: AppState) -> Router {
             "/moderation/users/{id}/role",
             patch(reports_handler::change_role),
         )
+        .route("/moderation/users", get(users_handler::list_users))
         .route("/activity", get(activity_handler::feed));
 
     // `/dev/*` 双重开关：debug 构建或显式 `--features dev-api` 编译，且运行期开启。
@@ -254,10 +255,15 @@ async fn healthz(State(state): State<AppState>) -> (StatusCode, Json<Health>) {
 
 /// `GET /session`：游客可读，返回 `{ signedIn, user }`。
 async fn get_session(MaybeUser(user): MaybeUser) -> Json<Session> {
+    let permissions = user
+        .as_ref()
+        .map(|user| user.role.permissions().to_vec())
+        .unwrap_or_default();
     Json(Session {
         signed_in: user.is_some(),
         user: user.map(Into::into),
         token: None,
+        permissions,
     })
 }
 
@@ -336,10 +342,12 @@ async fn login(
     }
     let token = auth::issue_token(&state.pool, &user.id, state.config.token_ttl_days).await?;
 
+    let permissions = user.role.permissions().to_vec();
     Ok(Json(Session {
         signed_in: true,
         user: Some(user.into_dto()),
         token: Some(token),
+        permissions,
     }))
 }
 
@@ -362,12 +370,14 @@ async fn register(
     }
 
     let token = auth::issue_token(&state.pool, &user.id, state.config.token_ttl_days).await?;
+    let permissions = user.role.permissions().to_vec();
     Ok((
         StatusCode::CREATED,
         Json(Session {
             signed_in: true,
             user: Some(user.into_dto()),
             token: Some(token),
+            permissions,
         }),
     ))
 }
@@ -384,10 +394,12 @@ async fn refresh(
         return Err(ApiError::Unauthorized);
     };
 
+    let permissions = user.role.permissions().to_vec();
     Ok(Json(Session {
         signed_in: true,
         user: Some(user.into_dto()),
         token: Some(new_token),
+        permissions,
     }))
 }
 

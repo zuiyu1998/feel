@@ -30,6 +30,17 @@ pub enum UserRole {
     Operator,
 }
 
+/// 权限点（契约 v4.6）：角色 → 权限的 RBAC 映射。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize)]
+pub enum Permission {
+    #[serde(rename = "reports:read")]
+    ReportsRead,
+    #[serde(rename = "reports:resolve")]
+    ReportsResolve,
+    #[serde(rename = "roles:manage")]
+    RolesManage,
+}
+
 impl UserRole {
     pub fn parse(value: &str) -> Option<Self> {
         match value {
@@ -40,8 +51,29 @@ impl UserRole {
         }
     }
 
+    /// 角色拥有的权限集合（契约 v4.6 的权限矩阵）。
+    pub fn permissions(self) -> &'static [Permission] {
+        match self {
+            Self::Member => &[],
+            Self::Moderator => &[Permission::ReportsRead, Permission::ReportsResolve],
+            Self::Operator => &[
+                Permission::ReportsRead,
+                Permission::ReportsResolve,
+                Permission::RolesManage,
+            ],
+        }
+    }
+
+    pub fn has(self, permission: Permission) -> bool {
+        self.permissions().contains(&permission)
+    }
+
     pub fn can_moderate(self) -> bool {
-        matches!(self, Self::Moderator | Self::Operator)
+        self.has(Permission::ReportsRead)
+    }
+
+    pub fn can_manage_roles(self) -> bool {
+        self.has(Permission::RolesManage)
     }
 }
 
@@ -212,6 +244,47 @@ pub const NICKNAME_MIN_CHARS: usize = 2;
 pub const NICKNAME_MAX_CHARS: usize = 20;
 /// 昵称修改冷却期（天）。
 pub const NICKNAME_COOLDOWN_DAYS: i64 = 30;
+
+/// 用户列表（契约 v4.6）：按创建时间倒序，可按角色过滤，排除已注销。
+pub async fn list(
+    pool: &PgPool,
+    role: Option<UserRole>,
+    limit: i64,
+    before: Option<(OffsetDateTime, &str)>,
+) -> Result<Vec<UserRow>, sqlx::Error> {
+    let (before_at, before_id) = match before {
+        Some((at, id)) => (Some(at), Some(id)),
+        None => (None, None),
+    };
+    let sql = format!(
+        "SELECT {COLUMNS} FROM users \
+         WHERE deleted_at IS NULL \
+           AND ($1::user_role IS NULL OR role = $1) \
+           AND ($2::timestamptz IS NULL \
+                OR created_at < $2 \
+                OR (created_at = $2 AND id < $3::text)) \
+         ORDER BY created_at DESC, id DESC \
+         LIMIT $4"
+    );
+    sqlx::query_as::<_, UserRow>(&sql)
+        .bind(role)
+        .bind(before_at)
+        .bind(before_id)
+        .bind(limit)
+        .fetch_all(pool)
+        .await
+}
+
+/// 用户列表游标解析：返回该用户的创建时间（已注销/不存在返回 None）。
+pub async fn cursor_time(
+    pool: &PgPool,
+    user_id: &str,
+) -> Result<Option<OffsetDateTime>, sqlx::Error> {
+    sqlx::query_scalar("SELECT created_at FROM users WHERE id = $1 AND deleted_at IS NULL")
+        .bind(user_id)
+        .fetch_optional(pool)
+        .await
+}
 
 /// 昵称校验：按原样 2–20 字（不 trim，保持与契约 minLength/maxLength 一致）。
 ///

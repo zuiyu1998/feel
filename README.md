@@ -4,7 +4,7 @@ Feel 社区服务端（Rust）。接口以 [docs/feel-contracts](docs/feel-contr
 
 ## 当前进度
 
-M1–M6 + P0/P1 + v2 至 v4.5 已完成：契约 v4.5 的 37 个路径 / 43 个操作全部实现（含开放注册、文章上传与导入封面）。
+M1–M6 + P0/P1 + v2 至 v4.6 已完成：契约 v4.6 的 38 个路径 / 44 个操作全部实现（含 RBAC 权限、开放注册、文章上传与导入封面）。
 
 | 端点 | 说明 |
 | --- | --- |
@@ -29,6 +29,7 @@ M1–M6 + P0/P1 + v2 至 v4.5 已完成：契约 v4.5 的 37 个路径 / 43 个�
 | `DELETE /api/v1/works/{id}` | 软删除自己的作品，之后任何读取都 404 |
 | `GET /api/v1/moderation/reports` | 举报列表（moderator / operator，`?status&limit&cursor`） |
 | `POST /api/v1/moderation/reports/{id}/resolve` | 处理举报：`dismiss` / `delete_comment` / `delete_work` |
+| `GET /api/v1/moderation/users` | 用户列表（需 `roles:manage`，支持 `?role=&limit=&cursor=`） |
 | `PATCH /api/v1/moderation/users/{id}/role` | 修改用户角色（仅 operator，不能改自己） |
 | `POST /api/v1/works/{id}/views` | 记录阅读：总阅读 +1，UV 同账号同天只计一次 |
 | `PUT /api/v1/works/{id}/save` | 收藏幂等切换（需登录） |
@@ -147,11 +148,11 @@ cargo test
 
 未设置 `TEST_DATABASE_URL` 时集成测试打印提示并跳过。
 
-当前：37 个单元测试 + 103 个集成测试（`tests/m1.rs`~`m6.rs`、`publish.rs`、`p1.rs`、`v2.rs`、`v3.rs`、`v4.rs`、`refresh.rs`、`account_delete.rs`、`media.rs`），`cargo clippy --all-targets` 无告警。
+当前：37 个单元测试 + 107 个集成测试（`tests/m1.rs`~`m6.rs`、`publish.rs`、`p1.rs`、`v2.rs`、`v3.rs`、`v4.rs`、`refresh.rs`、`account_delete.rs`、`media.rs`、`rbac.rs`），`cargo clippy --all-targets` 无告警。
 
 ## 契约测试（schemathesis）
 
-契约子模块 `docs/feel-contracts` 包含 v4.5.0（commit `e7376af`），直接对仓库里的 `openapi.yaml` 跑：
+契约子模块 `docs/feel-contracts` 包含 v4.6.0（commit `db507b0`），直接对仓库里的 `openapi.yaml` 跑：
 
 ```sh
 cargo run -- seed
@@ -209,6 +210,7 @@ tests/v4.rs        # 用户角色体系、作品举报、角色变更
 tests/refresh.rs   # token 刷新（轮换 / 过期 / 并发 / 登出）
 tests/account_delete.rs # 用户注销（匿名化 / 作品隐藏 / 手机号重注册）
 tests/media.rs     # 图片上传/读取、Markdown 导入、封面引用上传文件
+tests/rbac.rs      # 角色权限映射、用户列表、权限即时生效
 Dockerfile         # 多阶段构建（依赖层缓存、非 root、健康检查）
 compose.yaml       # app + postgres 一键部署
 scripts/           # 契约测试入口（sh / ps1）

@@ -376,6 +376,7 @@ HTTP 方法 / 路径 → 模块 → 权限（guest 可读 / member 才能写）�
 | `DELETE /works/{id}` | works | member | 软删除，之后任何读取 404（v3） |
 | `GET /moderation/reports` | reports | operator | 举报列表，`X-Moderator-Token` 鉴权（v3） |
 | `POST /moderation/reports/{id}/resolve` | reports | moderator/operator | `dismiss` / `delete_comment` / `delete_work`；重复处理 `409 already_resolved`（v3/v4） |
+| `GET /moderation/users` | moderation | operator | 用户列表，`?role=&limit=&cursor=`（v4.6） |
 | `PATCH /moderation/users/{id}/role` | moderation | operator | 修改角色，不能改自己（v4） |
 | `GET /users/{id}` | reactions | guest | 前 20 徽章 + `totalBadges` + `connected` + `alreadyReacted` |
 | `POST /users/{id}/reactions` | reactions | member | upsert 三档；双向 feel/want 时写连接，返回 `{connected}` |
@@ -596,8 +597,18 @@ POST /works/{id}/publish  → draft → published，写 published_at；重复发
 2. 资源级鉴权在服务层：删除评论校验 `author_id`，不足 → 403；不得依赖前端隐藏按钮。
 3. 隐私：游客读接口不返回收藏/点赞明细；草稿对非作者返回 404（不暴露存在性）。
 4. token 只存哈希；日志不打印 token、手机号（脱敏为 `138****0000`）。
-5. 所有鉴权失败统一错误体。角色体系在 v4 落地：`users.role` 为 `member / moderator / operator`，
-   `moderator` 与 `operator` 可审核举报，`operator` 可改角色；运营账号由 `OPERATOR_PHONES` 登录时提升。
+5. 所有鉴权失败统一错误体。角色体系在 v4 落地：`users.role` 为 `member / moderator / operator`。
+   v4.6 起采用角色 → 权限（RBAC）映射，权限在请求时由当前角色实时派生：
+
+   | 权限 | member | moderator | operator | 对应接口 |
+   | --- | --- | --- | --- | --- |
+   | （登录用户基础能力） | ✓ | ✓ | ✓ | 内容/评论/上传/举报 |
+   | `reports:read` | — | ✓ | ✓ | `GET /moderation/reports` |
+   | `reports:resolve` | — | ✓ | ✓ | `POST /moderation/reports/{id}/resolve` |
+   | `roles:manage` | — | — | ✓ | `GET /moderation/users`、`PATCH /moderation/users/{id}/role` |
+
+   `Session.permissions` 返回当前会话权限数组（游客为空）；角色变更后同一 token 的权限即时生效。
+   运营账号由 `OPERATOR_PHONES` 登录/注册时提升；角色变更不能改自己。
 6. 无跨域需求（同源部署），CORS 默认关闭；如接管理后台再按来源白名单开启。
 
 ## 8. 配置、迁移与运维
