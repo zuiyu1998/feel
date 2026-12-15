@@ -138,6 +138,15 @@ RUST_IMAGE=<镜像站>/rust:1-bookworm RUNTIME_IMAGE=<镜像站>/debian:bookworm
   docker compose up -d --build
 ```
 
+crates.io 依赖默认走国内稀疏镜像 `sparse+https://rsproxy.cn/index/`（写入构建镜像的 `/usr/local/cargo/config.toml`，只影响 `docker build`，不影响本机 Cargo 配置）。可换成其他镜像或关闭：
+
+```sh
+# 换成清华源
+CARGO_MIRROR=sparse+https://mirrors.tuna.tsinghua.edu.cn/crates.io-index/ docker compose up -d --build
+# 使用官方源（海外构建）
+CARGO_MIRROR= docker compose up -d --build
+```
+
 ## 测试
 
 单元测试不需要数据库；集成测试需要一个可清空的 PostgreSQL 库（会 `TRUNCATE users CASCADE`）：

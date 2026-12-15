@@ -5,6 +5,16 @@ ARG RUST_IMAGE=rust:1-bookworm
 ARG RUNTIME_IMAGE=debian:bookworm-slim
 
 FROM ${RUST_IMAGE} AS builder
+ARG CARGO_MIRROR=sparse+https://rsproxy.cn/index/
+
+# crates.io 国内镜像（稀疏索引）：默认 rsproxy，可用 --build-arg CARGO_MIRROR=... 覆盖，
+# 传空字符串则走官方源（例如在海外构建）。
+RUN if [ -n "$CARGO_MIRROR" ]; then \
+      mkdir -p "${CARGO_HOME:-/usr/local/cargo}" \
+      && printf '[source.crates-io]\nreplace-with = "mirror"\n\n[source.mirror]\nregistry = "%s"\n' "$CARGO_MIRROR" \
+         > "${CARGO_HOME:-/usr/local/cargo}/config.toml"; \
+    fi
+
 WORKDIR /app
 
 # 依赖层：先编译一个空壳，源码变动时只重编业务 crate，依赖保持缓存
