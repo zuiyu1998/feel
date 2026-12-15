@@ -58,7 +58,12 @@ pub fn page_from_pairs(pairs: &[(String, Option<String>)]) -> Result<PageQuery, 
             if value.chars().count() > 256 {
                 return Err(ApiError::Invalid("cursor 过长"));
             }
-            Some(value)
+            // 控制字符（含 NUL）不能发给 PostgreSQL；契约只限制长度，按「没有更多数据」处理
+            if value.chars().any(char::is_control) {
+                None
+            } else {
+                Some(value)
+            }
         }
         _ => None,
     };
@@ -167,5 +172,13 @@ mod tests {
             cursor: Some(String::new()),
         };
         assert_eq!(query.cursor_id(), None);
+    }
+
+    #[test]
+    fn control_char_cursor_is_treated_as_absent() {
+        let pairs = parse_query(Some("cursor=%00&limit=5"));
+        let query = page_from_pairs(&pairs).unwrap();
+        assert_eq!(query.cursor_id(), None, "NUL 游标不能进数据库");
+        assert_eq!(query.limit, Some(5));
     }
 }
