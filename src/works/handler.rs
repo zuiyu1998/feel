@@ -64,24 +64,45 @@ pub async fn import_work(
 ) -> Result<(StatusCode, Json<Work>), ApiError> {
     const IMPORT_MAX_BYTES: usize = 256 * 1024;
 
-    let mut found: Option<(Option<String>, axum::body::Bytes)> = None;
+    let mut text: Option<axum::body::Bytes> = None;
+    let mut cover: Option<(Option<String>, axum::body::Bytes)> = None;
+    let mut cover_color: Option<String> = None;
+
     while let Some(field) = multipart
         .next_field()
         .await
         .map_err(|_| ApiError::InvalidFile("表单解析失败"))?
     {
-        if field.name() == Some("file") {
-            let mime = field.content_type().map(str::to_owned);
-            let bytes = field
-                .bytes()
-                .await
-                .map_err(|_| ApiError::InvalidFile("文件读取失败"))?;
-            found = Some((mime, bytes));
-            break;
+        match field.name() {
+            Some("file") => {
+                text = Some(
+                    field
+                        .bytes()
+                        .await
+                        .map_err(|_| ApiError::InvalidFile("文件读取失败"))?,
+                );
+            }
+            Some("cover") => {
+                let mime = field.content_type().map(str::to_owned);
+                let bytes = field
+                    .bytes()
+                    .await
+                    .map_err(|_| ApiError::InvalidFile("封面读取失败"))?;
+                cover = Some((mime, bytes));
+            }
+            Some("coverColor") => {
+                cover_color = Some(
+                    field
+                        .text()
+                        .await
+                        .map_err(|_| ApiError::InvalidFile("coverColor 读取失败"))?,
+                );
+            }
+            _ => {}
         }
     }
 
-    let Some((mime, bytes)) = found else {
+    let Some(bytes) = text else {
         return Err(ApiError::InvalidFile("缺少 file 字段"));
     };
     if bytes.len() > IMPORT_MAX_BYTES {
@@ -89,11 +110,56 @@ pub async fn import_work(
     }
     // 客户端声明的 MIME 不可靠（.md 常被传成 application/octet-stream），
     // 这里只校验大小与 UTF-8，内容是否可读由正文解析决定。
-    let _ = mime;
-
     let content = String::from_utf8(bytes.to_vec())
         .map_err(|_| ApiError::InvalidFile("文件必须是 UTF-8 编码"))?;
-    let work = works::import_markdown(&state.pool, &user.id, &content).await?;
+
+    let cover_url = match cover {
+        Some((declared, cover_bytes)) => {
+            if cover_bytes.len() as u64 > state.config.media_max_bytes {
+                return Err(ApiError::PayloadTooLarge);
+            }
+            let media = crate::media::save_image(
+                &state.pool,
+                &state.config.media_dir,
+                &user.id,
+                &cover_bytes,
+                declared.as_deref(),
+            )
+            .await?;
+            Some(media.url)
+        }
+        None => None,
+    };
+
+    // coverColor 契约只约束 1–32 字符：控制字符替换为空格，空白回退默认色，避免 schema-valid 请求被拒
+    let cover_color = cover_color
+        .map(|value| {
+            let sanitized: String = value
+                .chars()
+                .map(|character| {
+                    if character.is_control() {
+                        ' '
+                    } else {
+                        character
+                    }
+                })
+                .collect();
+            let trimmed = sanitized.trim();
+            if trimmed.is_empty() {
+                "#E5E7EB".to_owned()
+            } else {
+                trimmed.to_owned()
+            }
+        })
+        .unwrap_or_else(|| "#E5E7EB".to_owned());
+    let work = works::import_markdown(
+        &state.pool,
+        &user.id,
+        &content,
+        &cover_color,
+        cover_url.as_deref(),
+    )
+    .await?;
     Ok((StatusCode::CREATED, Json(work.into())))
 }
 

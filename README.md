@@ -4,7 +4,7 @@ Feel 社区服务端（Rust）。接口以 [docs/feel-contracts](docs/feel-contr
 
 ## 当前进度
 
-M1–M6 + P0/P1 + v2/v3/v4 至 v4.4 已完成：契约 v4.4 的 37 个路径 / 43 个操作全部实现（含开放注册与文章上传）。
+M1–M6 + P0/P1 + v2 至 v4.5 已完成：契约 v4.5 的 37 个路径 / 43 个操作全部实现（含开放注册、文章上传与导入封面）。
 
 | 端点 | 说明 |
 | --- | --- |
@@ -20,7 +20,7 @@ M1–M6 + P0/P1 + v2/v3/v4 至 v4.4 已完成：契约 v4.4 的 37 个路径 / 4
 | `GET /api/v1/community/works/recommended` | 推荐（WorkSummary 带统计），热度 = 去重阅读 + 收藏 × 5，最多 20 |
 | `GET /api/v1/works/{id}` | 作品详情：作者、统计、我的收藏/点赞态；草稿仅作者可见 |
 | `POST /api/v1/works` | 创建草稿（标题 1–100 字、正文 ≤20000 字、视频需时长） |
-| `POST /api/v1/works/import` | 上传 Markdown / 纯文本生成草稿（首行标题 + 正文，≤256KB） |
+| `POST /api/v1/works/import` | 上传 Markdown / 纯文本生成草稿（首行标题 + 正文，≤256KB；可选 `cover` 图片与 `coverColor`） |
 | `POST /api/v1/media` | 上传图片（png/jpeg/webp/gif，默认 ≤5MB），返回 `{id,url,mime,size}` |
 | `GET /api/v1/media/{id}` | 公开读取图片（长缓存） |
 | `PATCH /api/v1/works/{id}` | 编辑自己的草稿；已发布返回 409 `work_locked` |
@@ -147,11 +147,11 @@ cargo test
 
 未设置 `TEST_DATABASE_URL` 时集成测试打印提示并跳过。
 
-当前：37 个单元测试 + 101 个集成测试（`tests/m1.rs`~`m6.rs`、`publish.rs`、`p1.rs`、`v2.rs`、`v3.rs`、`v4.rs`、`refresh.rs`、`account_delete.rs`、`media.rs`），`cargo clippy --all-targets` 无告警。
+当前：37 个单元测试 + 103 个集成测试（`tests/m1.rs`~`m6.rs`、`publish.rs`、`p1.rs`、`v2.rs`、`v3.rs`、`v4.rs`、`refresh.rs`、`account_delete.rs`、`media.rs`），`cargo clippy --all-targets` 无告警。
 
 ## 契约测试（schemathesis）
 
-契约子模块 `docs/feel-contracts` 包含 v4.4.0（commit `89e9661`），直接对仓库里的 `openapi.yaml` 跑：
+契约子模块 `docs/feel-contracts` 包含 v4.5.0（commit `e7376af`），直接对仓库里的 `openapi.yaml` 跑：
 
 ```sh
 cargo run -- seed

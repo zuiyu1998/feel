@@ -369,7 +369,7 @@ HTTP 方法 / 路径 → 模块 → 权限（guest 可读 / member 才能写）�
 | `PUT /comments/{id}/like` | comments | member | 幂等点赞切换，返回 `{liked}`（v3） |
 | `POST /comments/{id}/reports` | reports | member | 举报评论，重复 pending → `409 already_reported`（v3） |
 | `POST /works/{id}/reports` | reports | member | 举报作品（v4） |
-| `POST /works/import` | works | member | 上传 Markdown / 纯文本生成草稿（v4.3） |
+| `POST /works/import` | works | member | 上传 Markdown / 纯文本生成草稿，可选封面图（v4.3 / v4.5） |
 | `POST /media` | media | member | 上传图片（png/jpeg/webp/gif），返回 `Media`（v4.3） |
 | `GET /media/{id}` | media | guest | 公开读取图片，`Cache-Control: immutable`（v4.3） |
 | `POST /works/{id}/unpublish` | works | member | published → draft，`publishedAt` 置空；非已发布 `409 not_published`（v3） |
@@ -545,6 +545,9 @@ id 只允许字母数字与下划线，避免路径穿越。作品 `coverUrl` �
 **文章文件导入**：`POST /works/import` 接收 multipart `file`（Markdown / 纯文本，≤256KB、必须 UTF-8），
 首个非空行作为标题（去掉 `# ` 前缀），其余作为正文（≤20000 字），生成 `draft` 后走正常编辑/发布链路。
 客户端声明的 MIME 不做限制（.md 常被传成 `application/octet-stream`），以 UTF-8 与正文校验为准。
+
+v4.5 起可同时上传可选字段 `cover`（封面图片，校验规则同 `POST /media`）与 `coverColor`
+（1–32 字符，空白回退 `#E5E7EB`）：封面先落媒体库，草稿的 `coverUrl` 指向 `/media/{id}`。
 
 ### 5.12 用户注销（契约 v4.2）
 

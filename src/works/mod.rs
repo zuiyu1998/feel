@@ -538,6 +538,8 @@ pub async fn import_markdown(
     pool: &PgPool,
     author_id: &str,
     content: &str,
+    cover_color: &str,
+    cover_url: Option<&str>,
 ) -> Result<WorkRow, ApiError> {
     let content = content.strip_prefix('\u{feff}').unwrap_or(content);
 
@@ -573,8 +575,8 @@ pub async fn import_markdown(
             title,
             body: body.to_owned(),
             kind: WorkKind::Article,
-            cover_color: "#E5E7EB".to_owned(),
-            cover_url: None,
+            cover_color: cover_color.to_owned(),
+            cover_url: cover_url.map(str::to_owned),
             duration_seconds: None,
         },
     )

@@ -15,16 +15,42 @@ use tower::ServiceExt;
 
 const BOUNDARY: &str = "X-BOUNDARY-123";
 
-fn multipart(filename: &str, content_type: &str, bytes: &[u8]) -> Vec<u8> {
+fn part(name: &str, filename: Option<&str>, content_type: Option<&str>, bytes: &[u8]) -> Vec<u8> {
     let mut body = Vec::new();
     body.extend_from_slice(format!("--{BOUNDARY}\r\n").as_bytes());
-    body.extend_from_slice(
-        format!("Content-Disposition: form-data; name=\"file\"; filename=\"{filename}\"\r\n")
-            .as_bytes(),
-    );
-    body.extend_from_slice(format!("Content-Type: {content_type}\r\n\r\n").as_bytes());
+    match filename {
+        Some(filename) => body.extend_from_slice(
+            format!("Content-Disposition: form-data; name=\"{name}\"; filename=\"{filename}\"\r\n")
+                .as_bytes(),
+        ),
+        None => body.extend_from_slice(
+            format!("Content-Disposition: form-data; name=\"{name}\"\r\n").as_bytes(),
+        ),
+    }
+    if let Some(content_type) = content_type {
+        body.extend_from_slice(format!("Content-Type: {content_type}\r\n").as_bytes());
+    }
+    body.extend_from_slice(b"\r\n");
     body.extend_from_slice(bytes);
-    body.extend_from_slice(format!("\r\n--{BOUNDARY}--\r\n").as_bytes());
+    body.extend_from_slice(b"\r\n");
+    body
+}
+
+fn multipart(filename: &str, content_type: &str, bytes: &[u8]) -> Vec<u8> {
+    multipart_many(vec![part(
+        "file",
+        Some(filename),
+        Some(content_type),
+        bytes,
+    )])
+}
+
+fn multipart_many(parts: Vec<Vec<u8>>) -> Vec<u8> {
+    let mut body = Vec::new();
+    for piece in parts {
+        body.extend_from_slice(&piece);
+    }
+    body.extend_from_slice(format!("--{BOUNDARY}--\r\n").as_bytes());
     body
 }
 
@@ -80,9 +106,55 @@ async fn import(
         .clone()
         .oneshot(
             builder
-                .body(Body::from(multipart("article.md", content_type, bytes)))
+                .body(Body::from(multipart_many(vec![part(
+                    "file",
+                    Some("article.md"),
+                    Some(content_type),
+                    bytes,
+                )])))
                 .unwrap(),
         )
+        .await
+        .unwrap();
+    let status = response.status();
+    let bytes = response.into_body().collect().await.unwrap().to_bytes();
+    let value = if bytes.is_empty() {
+        Value::Null
+    } else {
+        serde_json::from_slice(&bytes).unwrap()
+    };
+    (status, value)
+}
+
+async fn import_with_cover(
+    app: &Router,
+    token: &str,
+    cover: &[u8],
+    cover_type: &str,
+    color: &str,
+) -> (StatusCode, Value) {
+    let markdown = "# 头条\n\n正文";
+    let body = multipart_many(vec![
+        part(
+            "file",
+            Some("article.md"),
+            Some("text/markdown"),
+            markdown.as_bytes(),
+        ),
+        part("cover", Some("cover.png"), Some(cover_type), cover),
+        part("coverColor", None, None, color.as_bytes()),
+    ]);
+    let builder = Request::builder()
+        .method("POST")
+        .uri("/api/v1/works/import")
+        .header(
+            header::CONTENT_TYPE,
+            format!("multipart/form-data; boundary={BOUNDARY}"),
+        )
+        .header(header::AUTHORIZATION, format!("Bearer {token}"));
+    let response = app
+        .clone()
+        .oneshot(builder.body(Body::from(body)).unwrap())
         .await
         .unwrap();
     let status = response.status();
@@ -314,6 +386,76 @@ async fn import_rejects_bad_files() {
     // 游客 → 401
     let (status, _) = import(&app, None, "text/plain", b"# t\nbody").await;
     assert_eq!(status, StatusCode::UNAUTHORIZED);
+}
+
+#[tokio::test]
+#[serial]
+async fn import_with_cover_saves_image() {
+    let Some((_pool, app)) = setup(true).await else {
+        common::skip_notice();
+        return;
+    };
+
+    let (_, token) = common::login(&app, "13800000001").await;
+    let (status, work) =
+        import_with_cover(&app, &token, &png_bytes(), "image/png", "#FDE68A").await;
+    assert_eq!(status, StatusCode::CREATED, "{work}");
+    assert_eq!(work["title"], "头条");
+    assert_eq!(work["body"], "正文");
+    assert_eq!(work["coverColor"], "#FDE68A");
+    let url = work["coverUrl"].as_str().unwrap();
+    assert!(url.starts_with("/media/"), "coverUrl: {url}");
+
+    let response = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .uri(format!("/api/v1{url}"))
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(response.status(), StatusCode::OK);
+    assert_eq!(response.headers()[header::CONTENT_TYPE], "image/png");
+}
+
+#[tokio::test]
+#[serial]
+async fn import_cover_must_be_image_and_within_limit() {
+    let Some((pool, app)) = setup(true).await else {
+        common::skip_notice();
+        return;
+    };
+
+    let (_, token) = common::login(&app, "13800000001").await;
+
+    // 非图片封面 → 415
+    let (status, body) = import_with_cover(&app, &token, b"hello", "text/plain", "#E5E7EB").await;
+    assert_eq!(status, StatusCode::UNSUPPORTED_MEDIA_TYPE);
+    assert_eq!(body["code"], "unsupported_media_type");
+
+    // 封面超过 MEDIA_MAX_BYTES → 413
+    let config = Config {
+        database_url: "postgres://unused".to_owned(),
+        bind_addr: "127.0.0.1:0".parse().unwrap(),
+        enable_dev_api: true,
+        sms_mock_code: "123456".to_owned(),
+        token_ttl_days: 30,
+        enable_scheduler: false,
+        badge_dispatch_at: (3, 0),
+        rate_limit_per_minute: 0,
+        uv_day_offset_minutes: 0,
+        operator_phones: Vec::new(),
+        media_dir: std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("target"),
+        media_max_bytes: 4,
+    };
+    let small = router(AppState::new(config, pool));
+    let (_, token) = common::login(&small, "13800000001").await;
+    let (status, body) =
+        import_with_cover(&small, &token, &png_bytes(), "image/png", "#E5E7EB").await;
+    assert_eq!(status, StatusCode::PAYLOAD_TOO_LARGE);
+    assert_eq!(body["code"], "payload_too_large");
 }
 
 #[tokio::test]
