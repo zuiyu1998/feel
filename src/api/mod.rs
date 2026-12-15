@@ -53,6 +53,7 @@ pub fn router(state: AppState) -> Router {
     let api = Router::new()
         .route("/session", get(get_session))
         .route("/auth/login", post(login))
+        .route("/auth/refresh", post(refresh))
         .route("/auth/logout", post(logout))
         .route(
             "/me",
@@ -327,6 +328,25 @@ async fn login(
         signed_in: true,
         user: Some(user.into_dto()),
         token: Some(token),
+    }))
+}
+
+/// `POST /auth/refresh`：轮换 token（旧 token 立即失效，契约 v4.1）。
+async fn refresh(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+) -> Result<Json<Session>, ApiError> {
+    let token = auth::bearer_from_headers(&headers).ok_or(ApiError::Unauthorized)?;
+    let Some((user, new_token)) =
+        auth::rotate_token(&state.pool, &token, state.config.token_ttl_days).await?
+    else {
+        return Err(ApiError::Unauthorized);
+    };
+
+    Ok(Json(Session {
+        signed_in: true,
+        user: Some(user.into_dto()),
+        token: Some(new_token),
     }))
 }
 

@@ -4,7 +4,7 @@ Feel 社区服务端（Rust）。接口以 [docs/feel-contracts](docs/feel-contr
 
 ## 当前进度
 
-M1–M6 + P0/P1 + v2/v3/v4 已完成：契约 v4.0 的 32 个路径 / 37 个操作全部实现（含角色体系与作品举报）。
+M1–M6 + P0/P1 + v2/v3/v4/v4.1 已完成：契约 v4.1 的 33 个路径 / 38 个操作全部实现（含角色体系、作品举报与 token 刷新）。
 
 | 端点 | 说明 |
 | --- | --- |
@@ -12,6 +12,7 @@ M1–M6 + P0/P1 + v2/v3/v4 已完成：契约 v4.0 的 32 个路径 / 37 个操�
 | `GET /api/v1/session` | 当前会话：`{ signedIn, user }`，游客可读 |
 | `POST /api/v1/auth/login` | 手机号登录（v1 固定验证码 `123456`），返回会话 + `token`（G-14） |
 | `POST /api/v1/auth/logout` | 使当前 Bearer token 失效，返回 204 |
+| `POST /api/v1/auth/refresh` | 轮换 token：旧 token 立即失效，返回新 `Session`（含新 `token`） |
 | `GET /api/v1/community/members` | 社区成员，最近活跃倒序，登录后不含自己 |
 | `GET /api/v1/community/works` | 社区代表作（WorkSummary：摘要 + 统计，不含正文），`?limit&cursor` 分页 |
 | `GET /api/v1/community/works/recommended` | 推荐（WorkSummary 带统计），热度 = 去重阅读 + 收藏 × 5，最多 20 |
@@ -139,11 +140,11 @@ cargo test
 
 未设置 `TEST_DATABASE_URL` 时集成测试打印提示并跳过。
 
-当前：34 个单元测试 + 85 个集成测试（`tests/m1.rs`~`m6.rs`、`publish.rs`、`p1.rs`、`v2.rs`、`v3.rs`、`v4.rs`），`cargo clippy --all-targets` 无告警。
+当前：34 个单元测试 + 90 个集成测试（`tests/m1.rs`~`m6.rs`、`publish.rs`、`p1.rs`、`v2.rs`、`v3.rs`、`v4.rs`、`refresh.rs`），`cargo clippy --all-targets` 无告警。
 
 ## 契约测试（schemathesis）
 
-契约子模块 `docs/feel-contracts` 已包含 v4.0.0（commit `493cadd`），直接对仓库里的 `openapi.yaml` 跑：
+契约子模块 `docs/feel-contracts` 已包含 v4.1.0（commit `9054897`），直接对仓库里的 `openapi.yaml` 跑：
 
 ```sh
 cargo run -- seed
@@ -198,6 +199,7 @@ tests/p1.rs        # 草稿列表 / keyset 分页 / 计数核对 / UV 日界
 tests/v2.rs        # WorkSummary（列表摘要 + 统计）
 tests/v3.rs        # 评论点赞/编辑/举报、作品下架/删除、举报审核
 tests/v4.rs        # 用户角色体系、作品举报、角色变更
+tests/refresh.rs   # token 刷新（轮换 / 过期 / 并发 / 登出）
 Dockerfile         # 多阶段构建（依赖层缓存、非 root、健康检查）
 compose.yaml       # app + postgres 一键部署
 scripts/           # 契约测试入口（sh / ps1）

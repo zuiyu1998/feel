@@ -45,6 +45,56 @@ pub async fn issue_token(
     Ok(token)
 }
 
+/// 刷新 token（契约 v4.1）：旧 token 立即失效，有效期从刷新时刻重新计算。
+///
+/// 在一个事务里 `DELETE ... RETURNING` 消费旧 token，保证并发刷新只有一个成功。
+/// 过期 / 不存在 / 已失效返回 `None`。
+pub async fn rotate_token(
+    pool: &PgPool,
+    old_token: &str,
+    ttl_days: i64,
+) -> Result<Option<(UserRow, String)>, sqlx::Error> {
+    let mut tx = pool.begin().await?;
+
+    let user_id: Option<String> = sqlx::query_scalar(
+        "DELETE FROM session_tokens \
+         WHERE token_hash = $1 AND expires_at > now() \
+         RETURNING user_id",
+    )
+    .bind(hash_token(old_token))
+    .fetch_optional(&mut *tx)
+    .await?;
+
+    let Some(user_id) = user_id else {
+        return Ok(None);
+    };
+
+    // 活跃度节流更新（最多 5 分钟一次）
+    sqlx::query(
+        "UPDATE users SET last_active_at = now() \
+         WHERE id = $1 AND last_active_at < now() - interval '5 minutes'",
+    )
+    .bind(&user_id)
+    .execute(&mut *tx)
+    .await?;
+
+    let token = new_token();
+    let expires_at = OffsetDateTime::now_utc() + Duration::days(ttl_days);
+    sqlx::query("INSERT INTO session_tokens (token_hash, user_id, expires_at) VALUES ($1, $2, $3)")
+        .bind(hash_token(&token))
+        .bind(&user_id)
+        .bind(expires_at)
+        .execute(&mut *tx)
+        .await?;
+
+    tx.commit().await?;
+
+    let user = users::find_by_id(pool, &user_id)
+        .await?
+        .ok_or(sqlx::Error::RowNotFound)?;
+    Ok(Some((user, token)))
+}
+
 /// 校验 token 并返回当前用户；过期或不存在返回 `None`。
 pub async fn authenticate(state: &AppState, token: &str) -> Result<Option<UserRow>, sqlx::Error> {
     let user_id: Option<String> = sqlx::query_scalar(

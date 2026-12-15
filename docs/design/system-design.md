@@ -335,6 +335,7 @@ HTTP 方法 / 路径 → 模块 → 权限（guest 可读 / member 才能写）�
 | `GET /session` | auth | guest | `signedIn` + 用户；无 token 返回 `{signedIn:false,user:null}` |
 | `POST /auth/login` | auth | guest | 校验手机号；`123456`（v1 mock）签发 token；首次登录自动建号（A-01）；响应额外带 `token`（G-14） |
 | `POST /auth/logout` | auth | member | 删除/失效当前 token → `204` |
+| `POST /auth/refresh` | auth | member | 轮换 token：旧 token 立即失效，返回新 `Session`（v4.1） |
 | `GET /me` | users | member | 资料 + `preview` + `wall` + `stats`（A-02） |
 | `PATCH /me` | users | member | 昵称 2–20、唯一、30 天；`avatarColor` 白名单 → `200 User` |
 | `GET /me/works` | works | member | `WorkSummary[]`，支持 `status` 与 keyset 分页（v2/v1.3） |
@@ -395,7 +396,7 @@ HTTP 方法 / 路径 → 模块 → 权限（guest 可读 / member 才能写）�
 2. 提取器 `MaybeUser`：读 `Authorization: Bearer`，查 `session_tokens`（`token_hash`，校验 `expires_at`），更新 `last_used_at`，注入 `CurrentUser`；`AuthUser` 在缺失时返回 401。
 3. `GET /session`：有有效 token 返回用户，否则 `{signedIn:false, user:null}`。
 4. `POST /auth/logout`：删除当前 token 行 → `204`。
-5. 过期策略：token 30 天滑动过期（每次使用续期可选）；v1 不引入刷新 token（G-10）。
+5. 过期策略：token 30 天有效；`POST /auth/refresh` 轮换（删除旧 token + 签发新 token，有效期从刷新时刻重新计算，并发刷新只有一个成功）。
 6. 写操作前刷新 `users.last_active_at`，保证成员列表按活跃度排序有数据可依。
 
 ### 5.2 UV 与阅读（D-01）
@@ -642,7 +643,7 @@ UV 的「天」按 `UV_DAY_TZ` 归日（默认 UTC，例如 `+08:00`），与 T+
 | G-07 | `MyProfile.preview` 与 `wall` 语义未定义 | 无法实现两个数组的区分 | `preview` = 影响力前 3，`wall` = 前 20（A-02） |
 | G-08 ✅v1.3 | 列表/评论无分页 | 热门作品评论全量序列化 | v1.3 给社区列表、我的作品、评论、动态加 `limit` + `cursor` keyset 分页；推荐仍固定前 20 |
 | G-09 | `/dev/*` 仅约定「仅开发包」，未约定后端关闭方式 | 生产误开演示接口的风险 | 编译特性 + 环境变量双重关闭 |
-| G-10 | 契约未定义登录 token 的有效期与刷新 | 前端会话失效处理不确定 | 30 天滑动过期，401 触发重新登录 |
+| G-10 ✅v4.1 | 契约未定义登录 token 的有效期与刷新 | 前端会话失效处理不确定 | token 30 天有效；v4.1 增加 `POST /auth/refresh` 轮换刷新 |
 | G-11 | D-01 要求「停留 ≥ 10s 才计阅读」，但 `POST /works/{id}/views` 无时长字段 | 服务端无法验证停留时长，刷量拦不住 | 信任客户端；v1.1 可加 `dwellMs` 并做阈值校验 |
 | G-12 ✅v1.3 | 契约未定义「天」的时区（影响 UV 归日与 T+1 派发窗口） | 跨时区用户 UV 归属不一致，派发时刻漂移 | `UV_DAY_TZ` 实现为固定偏移（默认 UTC）；契约 v1.3 注明 |
 | G-13 | 评论 200 字未定义计数单位（Unicode 标量 / UTF-16 code unit / 字节） | 表情与生僻字导致前后端判定不一致 | 服务端按 Unicode 标量计，契约 v1.1 明确单位 |
