@@ -2,6 +2,7 @@
 
 use axum::Json;
 use axum::extract::State;
+use axum::http::StatusCode;
 
 use crate::api::ApiJson;
 use crate::api::AppState;
@@ -39,6 +40,15 @@ pub async fn my_badges(
 ) -> Result<Json<Vec<Badge>>, ApiError> {
     let rows = badges::for_user(&state.pool, &user.id, badges::MAX_BADGES).await?;
     Ok(Json(rows.into_iter().map(Badge::from).collect()))
+}
+
+/// `DELETE /me`：注销当前账号（匿名化 + 失效会话 + 软删除作品）。
+pub async fn delete_me(
+    State(state): State<AppState>,
+    AuthUser(user): AuthUser,
+) -> Result<StatusCode, ApiError> {
+    users::delete_account(&state.pool, &user.id).await?;
+    Ok(StatusCode::NO_CONTENT)
 }
 
 /// `PATCH /me`：昵称 2–20、全局唯一、30 天限改一次；头像颜色白名单。

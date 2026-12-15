@@ -149,6 +149,8 @@ CREATE TABLE users (
     comment_count       integer NOT NULL DEFAULT 0,
     replies_received    integer NOT NULL DEFAULT 0,
     nickname_changed_at timestamptz,                          -- NULL = 从未改名
+    role                user_role NOT NULL DEFAULT 'member',   -- v4：member / moderator / operator
+    deleted_at          timestamptz,                           -- v4.2：注销后软删除
     created_at          timestamptz NOT NULL DEFAULT now()
 );
 CREATE UNIQUE INDEX users_nickname_uidx ON users (lower(nickname));
@@ -516,6 +518,18 @@ PATCH /me { nickname, avatarColor }
 - 处理决定：`dismiss`（忽略，状态 `dismissed`）或 `delete_comment`（删除被举报评论，级联删除回复，
   状态 `resolved`）；处理写入 `reviewedAt` 与可选 `note`，重复处理返回 `409 already_resolved`。
 - 运营删除评论会按明细回填评论计数，避免 `commentCount` / `repliesReceived` 漂移。
+
+### 5.12 用户注销（契约 v4.2）
+
+`DELETE /me` 在一个事务里完成：
+
+1. 匿名化用户：昵称改为 `已注销用户` + id 后缀，`initial` 置 `注`、头像灰、角色回 `member`，写 `users.deleted_at`；
+2. 软删除该用户所有作品（`works.deleted_at`），社区列表/推荐/详情/动态全部不可见；
+3. 删除手机号绑定（`user_identities`）与全部会话 token，所有设备立刻掉线；
+4. 评论保留，作者显示为「已注销用户」；徽章与举报记录保留（徽章证据作品标题仍可解析）。
+
+注销后手机号可重新注册为新账号（新 id、`member` 角色、无历史作品）。
+`GET /users/{id}`、社区成员列表对已注销用户返回 404 / 不出现。
 
 ### 5.10 作品发布（契约 v1.2 / v3.0 补充）
 

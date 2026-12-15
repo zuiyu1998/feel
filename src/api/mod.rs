@@ -57,7 +57,9 @@ pub fn router(state: AppState) -> Router {
         .route("/auth/logout", post(logout))
         .route(
             "/me",
-            get(users_handler::get_me).patch(users_handler::update_me),
+            get(users_handler::get_me)
+                .patch(users_handler::update_me)
+                .delete(users_handler::delete_me),
         )
         .route("/me/badges", get(users_handler::my_badges))
         .route("/badges/{grant_id}", get(badges_handler::get_badge_detail))

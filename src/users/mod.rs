@@ -18,7 +18,7 @@ pub const AVATAR_COLORS: [&str; 8] = [
 ];
 
 const COLUMNS: &str = "id, nickname, initial, avatar_color, community_id, last_active_at, \
-                       comment_count, replies_received, nickname_changed_at, role";
+                       comment_count, replies_received, nickname_changed_at, role, deleted_at";
 
 /// 用户角色（契约 v4.0）。
 #[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize, sqlx::Type)]
@@ -57,6 +57,7 @@ pub struct UserRow {
     pub replies_received: i32,
     pub nickname_changed_at: Option<OffsetDateTime>,
     pub role: UserRole,
+    pub deleted_at: Option<OffsetDateTime>,
 }
 
 impl UserRow {
@@ -66,7 +67,7 @@ impl UserRow {
 }
 
 pub async fn find_by_id(pool: &PgPool, id: &str) -> Result<Option<UserRow>, sqlx::Error> {
-    let sql = format!("SELECT {COLUMNS} FROM users WHERE id = $1");
+    let sql = format!("SELECT {COLUMNS} FROM users WHERE id = $1 AND deleted_at IS NULL");
     sqlx::query_as::<_, UserRow>(&sql)
         .bind(id)
         .fetch_optional(pool)
@@ -76,9 +77,9 @@ pub async fn find_by_id(pool: &PgPool, id: &str) -> Result<Option<UserRow>, sqlx
 pub async fn find_by_phone(pool: &PgPool, phone: &str) -> Result<Option<UserRow>, sqlx::Error> {
     let sql = "SELECT u.id, u.nickname, u.initial, u.avatar_color, u.community_id, \
                       u.last_active_at, u.comment_count, u.replies_received, u.nickname_changed_at, \
-                      u.role \
+                      u.role, u.deleted_at \
                FROM users u JOIN user_identities i ON i.user_id = u.id \
-               WHERE i.phone = $1";
+               WHERE i.phone = $1 AND u.deleted_at IS NULL";
     sqlx::query_as::<_, UserRow>(sql)
         .bind(phone)
         .fetch_optional(pool)
@@ -235,6 +236,53 @@ pub async fn set_role(
         .execute(pool)
         .await?;
     find_by_id(pool, user_id).await
+}
+
+/// 注销账号（契约 v4.2）：匿名化资料、删除手机号与会话、软删除作品。
+///
+/// 评论保留（作者显示为「已注销用户」），徽章与举报记录保留，手机号可重新注册。
+pub async fn delete_account(pool: &PgPool, user_id: &str) -> Result<(), sqlx::Error> {
+    let suffix: String = user_id
+        .chars()
+        .rev()
+        .take(12)
+        .collect::<String>()
+        .chars()
+        .rev()
+        .collect();
+    let nickname = format!("已注销用户{suffix}");
+
+    let mut tx = pool.begin().await?;
+
+    sqlx::query(
+        "UPDATE users SET nickname = $2, initial = '注', avatar_color = '#64748B', \
+                          role = 'member', deleted_at = now() \
+         WHERE id = $1 AND deleted_at IS NULL",
+    )
+    .bind(user_id)
+    .bind(&nickname)
+    .execute(&mut *tx)
+    .await?;
+
+    sqlx::query(
+        "UPDATE works SET deleted_at = now(), updated_at = now() \
+                 WHERE author_id = $1 AND deleted_at IS NULL",
+    )
+    .bind(user_id)
+    .execute(&mut *tx)
+    .await?;
+
+    sqlx::query("DELETE FROM user_identities WHERE user_id = $1")
+        .bind(user_id)
+        .execute(&mut *tx)
+        .await?;
+
+    sqlx::query("DELETE FROM session_tokens WHERE user_id = $1")
+        .bind(user_id)
+        .execute(&mut *tx)
+        .await?;
+
+    tx.commit().await
 }
 
 /// 资料编辑：昵称 2–20 字、全局唯一、30 天内只能改一次（system-design.md §5.9）。

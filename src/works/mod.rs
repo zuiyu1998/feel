@@ -390,10 +390,10 @@ pub async fn community_members(
     sqlx::query_as::<_, MemberRow>(
         "SELECT u.id, u.nickname, u.initial, u.avatar_color, u.community_id, \
                 u.last_active_at, u.comment_count, u.replies_received, u.nickname_changed_at, \
-                u.role, \
+                u.role, u.deleted_at, \
                 (SELECT count(*) FROM grants g WHERE g.user_id = u.id) AS badge_count \
          FROM users u \
-         WHERE ($1::text IS NULL OR u.id <> $1) \
+         WHERE u.deleted_at IS NULL AND ($1::text IS NULL OR u.id <> $1) \
          ORDER BY u.last_active_at DESC, u.id \
          LIMIT $2",
     )

@@ -70,11 +70,13 @@ pub async fn feed(
              FROM works w \
              WHERE w.status = 'published' AND w.published_at IS NOT NULL \
                AND w.author_id IN (SELECT id FROM people) \
+               AND w.author_id IN (SELECT id FROM users WHERE deleted_at IS NULL) \
              UNION ALL \
              SELECT 'badge'::activity_kind AS kind, g.id AS ref_id, g.awarded_at AS at, \
                     g.user_id \
              FROM grants g \
              WHERE g.user_id IN (SELECT id FROM people) \
+               AND g.user_id IN (SELECT id FROM users WHERE deleted_at IS NULL) \
          ) \
          SELECT kind, ref_id, at, user_id FROM events \
          WHERE ($2::timestamptz IS NULL OR (at, ref_id) < ($2, $3::text)) \
