@@ -10,6 +10,44 @@ pub const COMMUNITY_ID: &str = "c1";
 /// 演示账号（u1–u4）的统一登录密码（开发演示用，见 README）。
 pub const DEMO_PASSWORD: &str = "feel-demo-123456";
 
+/// 第二个演示社区（用于多社区隔离测试）。
+pub const COMMUNITY_C2_ID: &str = "c2";
+
+struct DemoCommunity {
+    id: &'static str,
+    name: &'static str,
+    description: &'static str,
+    avatar_color: &'static str,
+    rules: &'static str,
+}
+
+const DEMO_COMMUNITIES: &[DemoCommunity] = &[
+    DemoCommunity {
+        id: COMMUNITY_ID,
+        name: "Feel 社区",
+        description: "Feel 社区：记录日常、分享作品与问答。",
+        avatar_color: "#FDE68A",
+        rules: "友善交流，尊重每一位成员。",
+    },
+    DemoCommunity {
+        id: COMMUNITY_C2_ID,
+        name: "城市漫步",
+        description: "用脚步丈量城市，记录街角与日常。",
+        avatar_color: "#86EFAC",
+        rules: "分享真实体验，不发布广告。",
+    },
+];
+
+/// 演示社区成员关系：(社区, 用户, 社区角色)。
+const DEMO_MEMBERS: &[(&str, &str, &str)] = &[
+    (COMMUNITY_ID, "u1", "owner"),
+    (COMMUNITY_ID, "u2", "moderator"),
+    (COMMUNITY_ID, "u3", "member"),
+    (COMMUNITY_ID, "u4", "member"),
+    (COMMUNITY_C2_ID, "u3", "owner"),
+    (COMMUNITY_C2_ID, "u4", "member"),
+];
+
 struct DemoUser {
     id: &'static str,
     nickname: &'static str,
@@ -153,6 +191,38 @@ const DEMO_WORKS: &[DemoWork] = &[
         published_ago: None,
         views: 0,
         unique_views: 0,
+    },
+];
+
+/// c2（城市漫步）的演示作品：与 c1 内容隔离。
+const DEMO_C2_WORKS: &[DemoWork] = &[
+    DemoWork {
+        id: "b1",
+        author: "u3",
+        title: "城市漫步的第一条路线",
+        body: "从旧码头出发，穿过三条巷子，最后停在河边的长椅上。",
+        kind: WorkKind::Article,
+        status: WorkStatus::Published,
+        cover_color: "#86EFAC",
+        cover_url: None,
+        duration_seconds: None,
+        published_ago: Some(Duration::hours(9)),
+        views: 25,
+        unique_views: 15,
+    },
+    DemoWork {
+        id: "b2",
+        author: "u4",
+        title: "你最喜欢城市里的哪个角落？",
+        body: "想收集一些不太显眼但值得停留的小地方。",
+        kind: WorkKind::Question,
+        status: WorkStatus::Published,
+        cover_color: "#FDE68A",
+        cover_url: None,
+        duration_seconds: None,
+        published_ago: Some(Duration::hours(10)),
+        views: 10,
+        unique_views: 5,
     },
 ];
 
@@ -389,12 +459,22 @@ pub async fn reset(pool: &PgPool) -> Result<(), sqlx::Error> {
     sqlx::query("TRUNCATE badge_rules CASCADE")
         .execute(pool)
         .await?;
-    sqlx::query(
-        "INSERT INTO communities (id, name) VALUES ($1, 'Feel 社区') ON CONFLICT (id) DO NOTHING",
-    )
-    .bind(COMMUNITY_ID)
-    .execute(pool)
-    .await?;
+    sqlx::query("TRUNCATE communities CASCADE")
+        .execute(pool)
+        .await?;
+    for community in DEMO_COMMUNITIES {
+        sqlx::query(
+            "INSERT INTO communities (id, name, description, avatar_color, rules, status) \
+             VALUES ($1, $2, $3, $4, $5, 'active') ON CONFLICT (id) DO NOTHING",
+        )
+        .bind(community.id)
+        .bind(community.name)
+        .bind(community.description)
+        .bind(community.avatar_color)
+        .bind(community.rules)
+        .execute(pool)
+        .await?;
+    }
     Ok(())
 }
 
@@ -403,12 +483,19 @@ pub async fn demo_dataset(pool: &PgPool) -> Result<(), sqlx::Error> {
     let now = OffsetDateTime::now_utc();
     let mut tx = pool.begin().await?;
 
-    sqlx::query(
-        "INSERT INTO communities (id, name) VALUES ($1, 'Feel 社区') ON CONFLICT (id) DO NOTHING",
-    )
-    .bind(COMMUNITY_ID)
-    .execute(&mut *tx)
-    .await?;
+    for community in DEMO_COMMUNITIES {
+        sqlx::query(
+            "INSERT INTO communities (id, name, description, avatar_color, rules, status) \
+             VALUES ($1, $2, $3, $4, $5, 'active') ON CONFLICT (id) DO NOTHING",
+        )
+        .bind(community.id)
+        .bind(community.name)
+        .bind(community.description)
+        .bind(community.avatar_color)
+        .bind(community.rules)
+        .execute(&mut *tx)
+        .await?;
+    }
 
     for rule in DEMO_RULES {
         sqlx::query(
@@ -453,6 +540,19 @@ pub async fn demo_dataset(pool: &PgPool) -> Result<(), sqlx::Error> {
         .await?;
     }
 
+    // 演示社区成员关系
+    for (community_id, user_id, role) in DEMO_MEMBERS {
+        sqlx::query(
+            "INSERT INTO community_members (community_id, user_id, role, joined_at) \
+             VALUES ($1, $2, $3::community_role, now()) ON CONFLICT (community_id, user_id) DO NOTHING",
+        )
+        .bind(community_id)
+        .bind(user_id)
+        .bind(role)
+        .execute(&mut *tx)
+        .await?;
+    }
+
     // 演示角色：u1 运营、u2 社区管理员
     sqlx::query("UPDATE users SET role = 'operator' WHERE id = 'u1'")
         .execute(&mut *tx)
@@ -461,7 +561,11 @@ pub async fn demo_dataset(pool: &PgPool) -> Result<(), sqlx::Error> {
         .execute(&mut *tx)
         .await?;
 
-    for work in DEMO_WORKS {
+    let all_works = DEMO_WORKS
+        .iter()
+        .map(|work| (COMMUNITY_ID, work))
+        .chain(DEMO_C2_WORKS.iter().map(|work| (COMMUNITY_C2_ID, work)));
+    for (community_id, work) in all_works {
         let published_at = work.published_ago.map(|ago| now - ago);
         sqlx::query(
             "INSERT INTO works (id, author_id, community_id, title, body, kind, status, \
@@ -471,7 +575,7 @@ pub async fn demo_dataset(pool: &PgPool) -> Result<(), sqlx::Error> {
         )
         .bind(work.id)
         .bind(work.author)
-        .bind(COMMUNITY_ID)
+        .bind(community_id)
         .bind(work.title)
         .bind(work.body)
         .bind(work.kind)

@@ -54,10 +54,10 @@ async fn me_returns_preview_wall_and_stats() {
         [90, 60, 30],
         "preview = 影响力前 3（A-02）"
     );
-    assert_eq!(body["stats"]["workCount"], 1);
+    assert_eq!(body["stats"]["workCount"], 2, "v2 + c2 的 b2（question）");
     assert_eq!(body["stats"]["articleCount"], 0);
     assert_eq!(body["stats"]["videoCount"], 1);
-    assert_eq!(body["stats"]["totalUniqueViews"], 150);
+    assert_eq!(body["stats"]["totalUniqueViews"], 155);
     assert_eq!(body["stats"]["totalSaves"], 1);
 }
 

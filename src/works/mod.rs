@@ -6,9 +6,9 @@
 use sqlx::{FromRow, PgPool};
 use time::OffsetDateTime;
 
-use crate::api::dto::{ArticleStats, CommunityMember, Work, WorkView};
+use crate::api::dto::{ArticleStats, Work, WorkView};
 use crate::error::ApiError;
-use crate::users::{self, UserRow};
+use crate::users;
 
 pub mod handler;
 
@@ -16,8 +16,6 @@ pub mod handler;
 pub const COMMUNITY_LIMIT: i64 = 50;
 /// 推荐列表上限（契约：最多 20）。
 pub const RECOMMENDED_LIMIT: i64 = 20;
-/// 社区成员列表上限（契约没有上限参数，A-06）。
-pub const MEMBERS_LIMIT: i64 = 50;
 /// 我的作品上限。
 pub const MY_WORKS_LIMIT: i64 = 100;
 /// 发布链路校验上限（契约 v1.2）。
@@ -34,6 +32,18 @@ pub enum WorkKind {
     Video,
     Question,
     Answer,
+}
+
+impl WorkKind {
+    pub fn parse(value: &str) -> Option<Self> {
+        match value {
+            "article" => Some(Self::Article),
+            "video" => Some(Self::Video),
+            "question" => Some(Self::Question),
+            "answer" => Some(Self::Answer),
+            _ => None,
+        }
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, sqlx::Type)]
@@ -121,23 +131,6 @@ impl From<StatsRow> for ArticleStats {
             unique_views: row.unique_views,
             saved_by: row.saved_by,
             likes: row.likes,
-        }
-    }
-}
-
-#[derive(Debug, Clone, FromRow)]
-pub struct MemberRow {
-    #[sqlx(flatten)]
-    pub user: UserRow,
-    pub badge_count: i64,
-}
-
-impl From<MemberRow> for CommunityMember {
-    fn from(row: MemberRow) -> Self {
-        Self {
-            last_active_at: row.user.last_active_at,
-            user: row.user.into(),
-            badge_count: row.badge_count,
         }
     }
 }
@@ -252,6 +245,8 @@ pub async fn is_liked(pool: &PgPool, work_id: &str, user_id: &str) -> Result<boo
 /// 社区代表作：已发布、按发布时间倒序（keyset 分页）。
 pub async fn published_works(
     pool: &PgPool,
+    community_id: &str,
+    kind: Option<WorkKind>,
     limit: Option<i64>,
     before: Option<(&OffsetDateTime, &str)>,
 ) -> Result<Vec<WorkWithStats>, sqlx::Error> {
@@ -270,10 +265,14 @@ pub async fn published_works(
          LEFT JOIN work_answers a ON a.work_id = w.id \
          LEFT JOIN article_stats s ON s.article_id = w.id \
          WHERE w.status = 'published' AND w.deleted_at IS NULL \
-           AND ($1::timestamptz IS NULL OR (w.published_at, w.id) < ($1, $2::text)) \
+           AND w.community_id = $1 \
+           AND ($2::work_kind IS NULL OR w.kind = $2) \
+           AND ($3::timestamptz IS NULL OR (w.published_at, w.id) < ($3, $4::text)) \
          ORDER BY w.published_at DESC, w.id DESC \
-         LIMIT $3",
+         LIMIT $5",
     )
+    .bind(community_id)
+    .bind(kind)
     .bind(at)
     .bind(id)
     .bind(limit)
@@ -341,6 +340,7 @@ pub async fn question_answers(
 /// 推荐：热度 = 去重阅读 + 收藏 × 5，同分按发布时间倒序（§5.6）。
 pub async fn recommended_works(
     pool: &PgPool,
+    community_id: &str,
     limit: i64,
 ) -> Result<Vec<WorkWithStats>, sqlx::Error> {
     sqlx::query_as::<_, WorkWithStats>(
@@ -354,11 +354,13 @@ pub async fn recommended_works(
          LEFT JOIN work_answers a ON a.work_id = w.id \
          LEFT JOIN article_stats s ON s.article_id = w.id \
          WHERE w.status = 'published' AND w.deleted_at IS NULL \
+           AND w.community_id = $2 \
          ORDER BY COALESCE(s.unique_views, 0) + COALESCE(s.saved_by, 0) * 5 DESC, \
                   w.published_at DESC, w.id \
          LIMIT $1",
     )
     .bind(limit)
+    .bind(community_id)
     .fetch_all(pool)
     .await
 }
@@ -444,28 +446,6 @@ pub async fn cursor_time_mine(
         .bind(user_id)
         .fetch_optional(pool)
         .await
-}
-
-/// 社区成员：按最近活跃倒序，不含自己（游客时 `viewer` 为 `None`）。
-pub async fn community_members(
-    pool: &PgPool,
-    viewer: Option<&str>,
-    limit: i64,
-) -> Result<Vec<MemberRow>, sqlx::Error> {
-    sqlx::query_as::<_, MemberRow>(
-        "SELECT u.id, u.nickname, u.initial, u.avatar_color, u.community_id, \
-                u.last_active_at, u.comment_count, u.replies_received, u.nickname_changed_at, \
-                u.role, u.deleted_at, \
-                (SELECT count(*) FROM grants g WHERE g.user_id = u.id) AS badge_count \
-         FROM users u \
-         WHERE u.deleted_at IS NULL AND ($1::text IS NULL OR u.id <> $1) \
-         ORDER BY u.last_active_at DESC, u.id \
-         LIMIT $2",
-    )
-    .bind(viewer)
-    .bind(limit)
-    .fetch_all(pool)
-    .await
 }
 
 /// UV 的「天」：按配置的日界时区归日（契约 v1.3，默认 UTC）。
@@ -605,6 +585,7 @@ pub async fn import_markdown(
     content: &str,
     cover_color: &str,
     cover_url: Option<&str>,
+    community_id: &str,
 ) -> Result<WorkRow, ApiError> {
     let content = content.strip_prefix('\u{feff}').unwrap_or(content);
 
@@ -644,6 +625,7 @@ pub async fn import_markdown(
             cover_url: cover_url.map(str::to_owned),
             duration_seconds: None,
             question_id: None,
+            community_id: community_id.to_owned(),
         },
     )
     .await
@@ -659,6 +641,7 @@ pub struct DraftInput {
     pub cover_url: Option<String>,
     pub duration_seconds: Option<i32>,
     pub question_id: Option<String>,
+    pub community_id: String,
 }
 
 /// 编辑草稿的补丁（`None` 表示保持原值）。
@@ -682,7 +665,14 @@ pub async fn create_draft(
     let cover_color = validate_cover_color(&input.cover_color)?;
     let cover_url = validate_cover_url(input.cover_url.as_deref())?;
     let duration = validate_duration(input.kind, input.duration_seconds)?;
-    let question_id = validate_question_ref(pool, input.kind, input.question_id.as_deref()).await?;
+    crate::communities::ensure_member(pool, &input.community_id, author_id).await?;
+    let question_id = validate_question_ref(
+        pool,
+        input.kind,
+        input.question_id.as_deref(),
+        &input.community_id,
+    )
+    .await?;
 
     let id = format!("w_{}", uuid::Uuid::new_v4().simple());
     let mut tx = pool.begin().await?;
@@ -693,7 +683,7 @@ pub async fn create_draft(
     )
     .bind(&id)
     .bind(author_id)
-    .bind(users::DEFAULT_COMMUNITY_ID)
+    .bind(&input.community_id)
     .bind(&title)
     .bind(&body)
     .bind(input.kind)
@@ -937,6 +927,7 @@ async fn validate_question_ref(
     pool: &PgPool,
     kind: WorkKind,
     question_id: Option<&str>,
+    community_id: &str,
 ) -> Result<Option<String>, ApiError> {
     match kind {
         WorkKind::Answer => {
@@ -949,6 +940,9 @@ async fn validate_question_ref(
                 .ok_or(ApiError::Invalid("questionId 指向的问题不存在"))?;
             if target.kind != WorkKind::Question {
                 return Err(ApiError::Invalid("questionId 必须指向问题作品"));
+            }
+            if target.community_id != community_id {
+                return Err(ApiError::Invalid("回答必须与问题属于同一社区"));
             }
             Ok(Some(question_id.to_owned()))
         }

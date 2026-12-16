@@ -4,7 +4,7 @@ Feel 社区服务端（Rust）。接口以 [docs/feel-contracts](docs/feel-contr
 
 ## 当前进度
 
-M1–M6 + P0/P1 + v2 至 v4.9 已完成：契约 v4.9 的 41 个路径 / 47 个操作全部实现（含密码注册/登录/修改/重置、问答、RBAC 权限、文章上传与导入封面）。
+M1–M6 + P0/P1 + v2 至 v5.0 已完成：契约 v5.0 的 48 个路径 / 55 个操作全部实现（含社区维度/多社区、问答、密码认证、RBAC 权限、文章上传与导入封面）。
 
 | 端点 | 说明 |
 | --- | --- |
@@ -17,12 +17,20 @@ M1–M6 + P0/P1 + v2 至 v4.9 已完成：契约 v4.9 的 41 个路径 / 47 个�
 | `POST /api/v1/auth/logout` | 使当前 Bearer token 失效，返回 204 |
 | `POST /api/v1/auth/refresh` | 轮换 token：旧 token 立即失效，返回新 `Session`（含新 `token`） |
 | `DELETE /api/v1/me` | 注销账号：匿名化资料、失效全部会话、隐藏作品；手机号可重新注册 |
-| `GET /api/v1/community/members` | 社区成员，最近活跃倒序，登录后不含自己 |
-| `GET /api/v1/community/works` | 社区代表作（WorkSummary：摘要 + 统计，不含正文），`?limit&cursor` 分页 |
-| `GET /api/v1/community/works/recommended` | 推荐（WorkSummary 带统计），热度 = 去重阅读 + 收藏 × 5，最多 20 |
+| `GET /api/v1/communities/{id}` | 社区详情：资料、成员数、已发布内容数、我的角色与是否加入（v5.0） |
+| `GET /api/v1/communities/{id}/members` | 社区成员（`?role=&q=&limit=&cursor=`，最近活跃倒序、keyset 分页）（v5.0） |
+| `POST /api/v1/communities/{id}/join` | 加入社区（幂等，返回成员关系）（v5.0） |
+| `DELETE /api/v1/communities/{id}/join` | 退出社区（owner 409 `owner_cannot_leave`；退出主社区会切换或 409 `home_community_locked`）（v5.0） |
+| `GET /api/v1/me/communities` | 我加入的社区（含角色与加入时间）（v5.0） |
+| `PATCH /api/v1/communities/{id}/members/{userId}/role` | 设置社区成员角色（owner/admin/平台 operator；不能设 owner、不能改自己）（v5.0） |
+| `GET /api/v1/communities/{id}/works` | 社区已发布作品（WorkSummary，`?kind=&limit=&cursor=`，支持 article/video/question/answer 筛选）（v5.0） |
+| `GET /api/v1/communities/{id}/works/recommended` | 社区推荐（`?limit=` 默认 20 最多 50，热度 = 去重阅读 + 收藏 × 5）（v5.0） |
+| `GET /api/v1/community/members` | 兼容别名（deprecated）：等价主社区成员（最近活跃倒序，排除自己；游客为默认社区 c1） |
+| `GET /api/v1/community/works` | 兼容别名（deprecated）：主社区已发布作品（WorkSummary，不含正文），`?limit&cursor` 分页 |
+| `GET /api/v1/community/works/recommended` | 兼容别名（deprecated）：主社区推荐（WorkSummary 带统计），最多 20 |
 | `GET /api/v1/works/{id}` | 作品详情：作者、统计、我的收藏/点赞态；草稿仅作者可见 |
-| `POST /api/v1/works` | 创建草稿（标题 1–100 字、正文 ≤20000 字；`kind` 支持 article / video / question / answer，回答必须带 `questionId`） |
-| `POST /api/v1/works/import` | 上传 Markdown / 纯文本生成草稿（首行标题 + 正文，≤256KB；可选 `cover` 图片与 `coverColor`） |
+| `POST /api/v1/works` | 创建草稿（标题 1–100 字、正文 ≤20000 字；`kind` 支持 article / video / question / answer，回答必须带 `questionId`；可选 `communityId` 归属社区，默认主社区且必须是该社区成员） |
+| `POST /api/v1/works/import` | 上传 Markdown / 纯文本生成草稿（首行标题 + 正文，≤256KB；可选 `cover` 图片、`coverColor`、`communityId`） |
 | `POST /api/v1/media` | 上传图片（png/jpeg/webp/gif，默认 ≤5MB），返回 `{id,url,mime,size}` |
 | `GET /api/v1/media/{id}` | 公开读取图片（长缓存） |
 | `PATCH /api/v1/works/{id}` | 编辑自己的草稿；已发布返回 409 `work_locked` |
@@ -169,11 +177,11 @@ cargo test
 
 未设置 `TEST_DATABASE_URL` 时集成测试打印提示并跳过。
 
-当前：40 个单元测试 + 118 个集成测试（`tests/m1.rs`~`m6.rs`、`publish.rs`、`p1.rs`、`v2.rs`、`v3.rs`、`v4.rs`、`refresh.rs`、`account_delete.rs`、`media.rs`、`rbac.rs`、`qa.rs`、`storage.rs`、`password.rs`），`cargo clippy --all-targets` 无告警。
+当前：40 个单元测试 + 124 个集成测试（`tests/m1.rs`~`m6.rs`、`publish.rs`、`p1.rs`、`v2.rs`、`v3.rs`、`v4.rs`、`refresh.rs`、`account_delete.rs`、`media.rs`、`rbac.rs`、`qa.rs`、`storage.rs`、`password.rs`、`communities.rs`），`cargo clippy --all-targets` 无告警。
 
 ## 契约测试（schemathesis）
 
-契约子模块 `docs/feel-contracts` 包含 v4.9.1（commit `411b672`），直接对仓库里的 `openapi.yaml` 跑：
+契约子模块 `docs/feel-contracts` 包含 v5.0.0（commit `3e57b64`），直接对仓库里的 `openapi.yaml` 跑：
 
 ```sh
 cargo run -- seed
@@ -235,6 +243,7 @@ tests/rbac.rs      # 角色权限映射、用户列表、权限即时生效
 tests/qa.rs        # 问答（question/answer 作品、questionId、回答列表与级联删除）
 tests/storage.rs   # 方案 B 存储约束（扩展表与 kind 一致、时长>0、回答指向问题）
 tests/password.rs  # 密码注册/登录（Argon2id 哈希、密码规则、演示账号）
+tests/communities.rs # 社区维度（详情/成员/加入退出/角色/社区作品与归属、回答同社区）
 Dockerfile         # 多阶段构建（依赖层缓存、非 root、健康检查）
 compose.yaml       # app + postgres 一键部署
 scripts/           # 契约测试入口（sh / ps1）

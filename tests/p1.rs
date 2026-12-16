@@ -242,7 +242,7 @@ async fn reconcile_detects_drift_without_repairing() {
     };
 
     let clean = reconcile_stats::run(&pool).await.unwrap();
-    assert_eq!(clean.checked, 6, "6 篇作品都有统计行");
+    assert_eq!(clean.checked, 8, "8 篇作品都有统计行（c1 6 + c2 2）");
     assert_eq!(clean.drifted, 0, "种子数据一致");
 
     sqlx::query("UPDATE article_stats SET likes = 99 WHERE article_id = 'a1'")

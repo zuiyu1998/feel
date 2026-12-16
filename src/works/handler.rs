@@ -1,20 +1,29 @@
 //! 作品相关的 HTTP handler（M2：社区列表、推荐、详情、UV、收藏、点赞）。
 
 use axum::Json;
-use axum::extract::{Multipart, State};
+use axum::extract::{Multipart, RawQuery, State};
 use axum::http::StatusCode;
 
 use crate::api::ApiJson;
-use crate::api::cursor::PageQuery;
+use crate::api::cursor::{PageQuery, page_from_pairs, parse_query, query_value};
 use crate::api::dto::{
     CommunityMember, CreateReportRequest, CreateWorkRequest, LikeState, MyWorksQuery, Report,
     SaveState, UpdateWorkRequest, ViewCounted, Work, WorkSummary, WorkView,
 };
 use crate::api::{AppState, PathId};
 use crate::auth::{AuthUser, MaybeUser};
+use crate::communities::{self, MemberFilter};
 use crate::error::ApiError;
 use crate::reports;
 use crate::works::{self, DraftInput, DraftPatch, MyWorksStatus};
+
+fn validate_community_id(value: &str) -> Result<String, ApiError> {
+    if crate::api::is_valid_id(value) {
+        Ok(value.to_owned())
+    } else {
+        Err(ApiError::Invalid("communityId 不合法"))
+    }
+}
 
 /// `POST /works`：创建草稿（契约 v1.2）。
 pub async fn create_work(
@@ -22,6 +31,10 @@ pub async fn create_work(
     AuthUser(user): AuthUser,
     ApiJson(request): ApiJson<CreateWorkRequest>,
 ) -> Result<(StatusCode, Json<Work>), ApiError> {
+    let community_id = match request.community_id.as_deref() {
+        Some(value) => validate_community_id(value)?,
+        None => user.community_id.clone(),
+    };
     let work = works::create_draft(
         &state.pool,
         &user.id,
@@ -33,6 +46,7 @@ pub async fn create_work(
             cover_url: request.cover_url,
             duration_seconds: request.duration_seconds,
             question_id: request.question_id,
+            community_id,
         },
     )
     .await?;
@@ -68,6 +82,7 @@ pub async fn import_work(
     let mut text: Option<axum::body::Bytes> = None;
     let mut cover: Option<(Option<String>, axum::body::Bytes)> = None;
     let mut cover_color: Option<String> = None;
+    let mut community_id: Option<String> = None;
 
     while let Some(field) = multipart
         .next_field()
@@ -99,6 +114,14 @@ pub async fn import_work(
                         .map_err(|_| ApiError::InvalidFile("coverColor 读取失败"))?,
                 );
             }
+            Some("communityId") => {
+                community_id = Some(
+                    field
+                        .text()
+                        .await
+                        .map_err(|_| ApiError::InvalidFile("communityId 读取失败"))?,
+                );
+            }
             _ => {}
         }
     }
@@ -113,6 +136,10 @@ pub async fn import_work(
     // 这里只校验大小与 UTF-8，内容是否可读由正文解析决定。
     let content = String::from_utf8(bytes.to_vec())
         .map_err(|_| ApiError::InvalidFile("文件必须是 UTF-8 编码"))?;
+    let community_id = match community_id.as_deref().map(str::trim) {
+        Some(value) if !value.is_empty() => validate_community_id(value)?,
+        _ => user.community_id.clone(),
+    };
 
     let cover_url = match cover {
         Some((declared, cover_bytes)) => {
@@ -159,6 +186,7 @@ pub async fn import_work(
         &content,
         &cover_color,
         cover_url.as_deref(),
+        &community_id,
     )
     .await?;
     Ok((StatusCode::CREATED, Json(work.into())))
@@ -205,25 +233,46 @@ pub async fn publish_work(
     Ok(Json(work.into()))
 }
 
-/// `GET /community/members`：游客可读，登录后不含自己。
+fn primary_community(user: &Option<crate::users::UserRow>) -> String {
+    user.as_ref()
+        .map(|user| user.community_id.clone())
+        .unwrap_or_else(|| crate::users::DEFAULT_COMMUNITY_ID.to_owned())
+}
+
+/// `GET /community/members`（兼容别名，deprecated）：等价于主社区成员列表（排除自己）。
 pub async fn community_members(
     State(state): State<AppState>,
     MaybeUser(user): MaybeUser,
 ) -> Result<Json<Vec<CommunityMember>>, ApiError> {
+    let community_id = primary_community(&user);
+    communities::ensure_exists(&state.pool, &community_id).await?;
     let viewer = user.as_ref().map(|user| user.id.as_str());
-    let members = works::community_members(&state.pool, viewer, works::MEMBERS_LIMIT).await?;
+    let members = communities::list_members(
+        &state.pool,
+        &community_id,
+        MemberFilter {
+            role: None,
+            q: None,
+            limit: communities::MEMBERS_LIMIT,
+            before: None,
+            exclude_user: viewer,
+        },
+    )
+    .await?;
     Ok(Json(
         members.into_iter().map(CommunityMember::from).collect(),
     ))
 }
 
-/// `GET /community/works`：已发布，按发布时间倒序。
-pub async fn community_works(
-    State(state): State<AppState>,
-    query: PageQuery,
+async fn list_community_works(
+    state: &AppState,
+    community_id: &str,
+    kind: Option<works::WorkKind>,
+    page: &PageQuery,
 ) -> Result<Json<Vec<WorkSummary>>, ApiError> {
-    let limit = query.limit(Some(works::COMMUNITY_LIMIT))?;
-    let before = match query.cursor_id() {
+    communities::ensure_exists(&state.pool, community_id).await?;
+    let limit = page.limit(Some(works::COMMUNITY_LIMIT))?;
+    let before = match page.cursor_id() {
         Some(id) => match works::cursor_time_published(&state.pool, id).await? {
             Some(at) => Some((at, id.to_owned())),
             None => return Ok(Json(Vec::new())),
@@ -232,11 +281,40 @@ pub async fn community_works(
     };
     let works = works::published_works(
         &state.pool,
+        community_id,
+        kind,
         limit,
         before.as_ref().map(|(at, id)| (at, id.as_str())),
     )
     .await?;
     Ok(Json(works.into_iter().map(WorkSummary::from).collect()))
+}
+
+/// `GET /community/works`（兼容别名，deprecated）：主社区（游客为默认社区）已发布作品。
+pub async fn community_works(
+    State(state): State<AppState>,
+    MaybeUser(user): MaybeUser,
+    query: PageQuery,
+) -> Result<Json<Vec<WorkSummary>>, ApiError> {
+    let community_id = primary_community(&user);
+    list_community_works(&state, &community_id, None, &query).await
+}
+
+/// `GET /communities/{id}/works?kind=&limit=&cursor=`：社区已发布作品（契约 v5.0）。
+pub async fn community_works_by_id(
+    State(state): State<AppState>,
+    PathId(id): PathId,
+    RawQuery(raw): RawQuery,
+) -> Result<Json<Vec<WorkSummary>>, ApiError> {
+    let pairs = parse_query(raw.as_deref());
+    let kind = match query_value(&pairs, "kind") {
+        Some(Some(value)) if !value.is_empty() => Some(works::WorkKind::parse(&value).ok_or(
+            ApiError::Invalid("kind 只能是 article / video / question / answer"),
+        )?),
+        _ => None,
+    };
+    let page = page_from_pairs(&pairs)?;
+    list_community_works(&state, &id, kind, &page).await
 }
 
 /// `GET /works/{id}/answers`：问题的已发布回答（keyset 分页，契约 v4.7）。
@@ -270,12 +348,36 @@ pub async fn question_answers(
     Ok(Json(answers.into_iter().map(WorkSummary::from).collect()))
 }
 
-/// `GET /community/works/recommended`：热度 = 去重阅读 + 收藏 × 5。
+async fn list_community_recommended(
+    state: &AppState,
+    community_id: &str,
+    page: &PageQuery,
+) -> Result<Json<Vec<WorkSummary>>, ApiError> {
+    communities::ensure_exists(&state.pool, community_id).await?;
+    let limit = page
+        .limit(Some(works::RECOMMENDED_LIMIT))?
+        .unwrap_or(works::RECOMMENDED_LIMIT);
+    let works = works::recommended_works(&state.pool, community_id, limit).await?;
+    Ok(Json(works.into_iter().map(WorkSummary::from).collect()))
+}
+
+/// `GET /community/works/recommended`（兼容别名，deprecated）：主社区推荐。
 pub async fn recommended_works(
     State(state): State<AppState>,
+    MaybeUser(user): MaybeUser,
 ) -> Result<Json<Vec<WorkSummary>>, ApiError> {
-    let works = works::recommended_works(&state.pool, works::RECOMMENDED_LIMIT).await?;
-    Ok(Json(works.into_iter().map(WorkSummary::from).collect()))
+    let community_id = primary_community(&user);
+    let page = PageQuery::default();
+    list_community_recommended(&state, &community_id, &page).await
+}
+
+/// `GET /communities/{id}/works/recommended?limit=`：社区推荐（契约 v5.0）。
+pub async fn community_recommended_by_id(
+    State(state): State<AppState>,
+    PathId(id): PathId,
+    page: PageQuery,
+) -> Result<Json<Vec<WorkSummary>>, ApiError> {
+    list_community_recommended(&state, &id, &page).await
 }
 
 /// `GET /me/works`：我的作品，支持 status 过滤与 keyset 分页（契约 v1.3）。

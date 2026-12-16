@@ -401,6 +401,16 @@ pub async fn register(
         Err(error) => return Err(ApiError::Db(error)),
     }
 
+    // 新用户自动加入主社区（成员）
+    sqlx::query(
+        "INSERT INTO community_members (community_id, user_id, role) VALUES ($1, $2, 'member') \
+         ON CONFLICT (community_id, user_id) DO NOTHING",
+    )
+    .bind(DEFAULT_COMMUNITY_ID)
+    .bind(&id)
+    .execute(&mut *tx)
+    .await?;
+
     tx.commit().await?;
     find_by_id(pool, &id).await?.ok_or(ApiError::NotFound)
 }
@@ -473,6 +483,37 @@ pub async fn delete_account(pool: &PgPool, user_id: &str) -> Result<(), sqlx::Er
         .bind(user_id)
         .execute(&mut *tx)
         .await?;
+
+    // 社区：删自己的成员行（含 owner）；失去 owner 的社区把角色转给最早加入的其他成员
+    let owned_communities: Vec<String> = sqlx::query_scalar(
+        "SELECT community_id FROM community_members WHERE user_id = $1 AND role = 'owner'",
+    )
+    .bind(user_id)
+    .fetch_all(&mut *tx)
+    .await?;
+    sqlx::query("DELETE FROM community_members WHERE user_id = $1")
+        .bind(user_id)
+        .execute(&mut *tx)
+        .await?;
+    for community_id in owned_communities {
+        let next: Option<String> = sqlx::query_scalar(
+            "SELECT user_id FROM community_members WHERE community_id = $1 \
+             ORDER BY joined_at ASC, user_id ASC LIMIT 1",
+        )
+        .bind(&community_id)
+        .fetch_optional(&mut *tx)
+        .await?;
+        if let Some(next) = next {
+            sqlx::query(
+                "UPDATE community_members SET role = 'owner' \
+                 WHERE community_id = $1 AND user_id = $2",
+            )
+            .bind(&community_id)
+            .bind(&next)
+            .execute(&mut *tx)
+            .await?;
+        }
+    }
 
     tx.commit().await
 }

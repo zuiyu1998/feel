@@ -133,10 +133,18 @@ users 1 ─ N activity_events
 ### 3.2 表设计
 
 ```sql
+CREATE TYPE community_status AS ENUM ('active', 'archived');
+CREATE TYPE community_role AS ENUM ('owner', 'admin', 'moderator', 'member');
+
 CREATE TABLE communities (
-    id          text PRIMARY KEY,
-    name        text NOT NULL,
-    created_at  timestamptz NOT NULL DEFAULT now()
+    id           text PRIMARY KEY,
+    name         text NOT NULL,
+    description  text NOT NULL DEFAULT '',
+    avatar_color text NOT NULL DEFAULT '#FDE68A',
+    rules        text NOT NULL DEFAULT '',
+    status       community_status NOT NULL DEFAULT 'active',
+    created_at   timestamptz NOT NULL DEFAULT now(),
+    updated_at   timestamptz NOT NULL DEFAULT now()
 );
 
 CREATE TABLE users (
@@ -155,6 +163,20 @@ CREATE TABLE users (
     created_at          timestamptz NOT NULL DEFAULT now()
 );
 CREATE UNIQUE INDEX users_nickname_uidx ON users (lower(nickname));
+
+-- 社区成员关系与社区级角色（v5.0）；每社区至多一个 owner
+CREATE TABLE community_members (
+    community_id text NOT NULL REFERENCES communities (id) ON DELETE CASCADE,
+    user_id      text NOT NULL REFERENCES users (id) ON DELETE CASCADE,
+    role         community_role NOT NULL DEFAULT 'member',
+    joined_at    timestamptz NOT NULL DEFAULT now(),
+    PRIMARY KEY (community_id, user_id)
+);
+CREATE UNIQUE INDEX community_members_one_owner_uidx
+    ON community_members (community_id) WHERE role = 'owner';
+CREATE INDEX community_members_user_idx ON community_members (user_id, joined_at DESC);
+CREATE INDEX community_members_community_idx
+    ON community_members (community_id, role, joined_at DESC, user_id DESC);
 CREATE INDEX users_members_idx ON users (community_id, last_active_at DESC);
 
 -- 登录身份：契约不暴露手机号，单独成表；一个用户一个手机号（v1）
@@ -372,11 +394,19 @@ HTTP 方法 / 路径 → 模块 → 权限（guest 可读 / member 才能写）�
 | `PATCH /me` | users | member | 昵称 2–20、唯一、30 天；`avatarColor` 白名单 → `200 User` |
 | `GET /me/works` | works | member | `WorkSummary[]`，支持 `status` 与 keyset 分页（v2/v1.3） |
 | `GET /me/badges` | badges | member | `influence DESC LIMIT 20` |
-| `GET /community/members` | community | guest | `last_active_at DESC`，排除自己（游客时排除为空集） |
-| `GET /community/works` | community | guest | 已发布，`published_at DESC`；返回 `WorkSummary[]`（摘要 + 统计，v2） |
-| `GET /community/works/recommended` | community | guest | 热度 = `unique_views + saved_by*5`，同分 `published_at DESC`，`LIMIT 20`；`WorkSummary[]` 带统计（v2） |
+| `GET /communities/{id}` | communities | guest | 社区详情：资料 + 成员数 + 已发布内容数 + `joined`/`myRole`（v5.0） |
+| `GET /communities/{id}/members` | communities | guest | `last_active_at DESC, id DESC`，`role` 筛选、`q` 昵称搜索、keyset 分页（v5.0） |
+| `POST /communities/{id}/join` | communities | member | 幂等加入（成员），返回 `CommunityMembership`（v5.0） |
+| `DELETE /communities/{id}/join` | communities | member | 退出：owner 409 `owner_cannot_leave`；退出主社区切换主社区，否则 409 `home_community_locked`（v5.0） |
+| `GET /me/communities` | communities | member | 已加入社区 + 角色 + `joinedAt`（v5.0） |
+| `PATCH /communities/{id}/members/{userId}/role` | communities | member/operator | owner/admin 或平台 operator；仅可设 member/moderator/admin；不能改自己/owner（v5.0） |
+| `GET /communities/{id}/works` | communities | guest | 社区已发布作品，`?kind=` 类型筛选 + keyset 分页；未知社区 404（v5.0） |
+| `GET /communities/{id}/works/recommended` | communities | guest | 社区推荐：`unique_views + saved_by*5`，`?limit=` 默认 20 最多 50（v5.0） |
+| `GET /community/members` | community | guest | 兼容别名（deprecated）：主社区成员（排除自己，游客默认 c1） |
+| `GET /community/works` | community | guest | 兼容别名（deprecated）：主社区已发布作品（WorkSummary，v2） |
+| `GET /community/works/recommended` | community | guest | 兼容别名（deprecated）：主社区推荐（WorkSummary 带统计，v2） |
 | `GET /works/{id}` | works | guest | 作品 + 作者 + 统计 + 当前用户 `saved/liked` + 社区名；草稿仅作者可见（A-03） |
-| `POST /works` | works | member | 创建草稿：标题 1–100、正文 ≤20000、视频需 `durationSeconds`（v1.2） |
+| `POST /works` | works | member | 创建草稿：标题 1–100、正文 ≤20000、视频需 `durationSeconds`；可选 `communityId`（默认主社区，须为社区成员；响应 403 `not_community_member`/404）（v1.2/v5.0） |
 | `PATCH /works/{id}` | works | member | 编辑自己的草稿；已发布 `409 work_locked`；他人 404（v1.2） |
 | `POST /works/{id}/publish` | works | member | 发布草稿：置 `published` + `publishedAt`；重复发布 `409 already_published`（v1.2） |
 | `POST /works/{id}/views` | works | guest（G-03） | 计 `views`，UV 首日计 `unique_views`，返回 `{counted}` |
@@ -419,6 +449,9 @@ HTTP 方法 / 路径 → 模块 → 权限（guest 可读 / member 才能写）�
 | `invalid_credentials` | 401 | `POST /auth/login` 密码错误或旧账号无 `password_hash`（v4.8） |
 | `invalid_code` | 401 | `POST /auth/password/reset` 验证码错误（v4.9） |
 | `invalid_current_password` | 400 | `PATCH /me/password` 当前密码不正确（v4.9） |
+| `not_community_member` | 403 | 发帖/导入到未加入的社区（v5.0） |
+| `owner_cannot_leave` | 409 | 社区 owner 直接退出社区（v5.0） |
+| `home_community_locked` | 409 | 退出主社区且没有其他已加入社区（v5.0） |
 | `nickname_taken` | 409 | `PATCH /me` 唯一索引冲突 |
 | `nickname_locked` | 409 | `PATCH /me` 距 `nickname_changed_at` < 30 天 |
 | `not_found` | 404 | 作品 / 评论 / 徽章 / 用户不存在（含草稿对他人的 404） |
@@ -588,6 +621,27 @@ PATCH /me { nickname, avatarColor }
   删除问题级联软删除回答改为按扩展表 `question_id` 定位。
 - 新增测试 `tests/storage.rs` 验证上述数据库约束。
 
+### 5.16 社区维度（契约 v5.0）
+
+- 数据模型：`communities` 扩展资料（`description/avatar_color/rules/status/updated_at`）；
+  `community_members(community_id, user_id, role, joined_at)` 为成员关系事实表，`role`：owner/admin/moderator/member；
+  部分唯一索引保证每社区至多一个 owner。`users.community_id` 保留为「主社区/默认发帖社区」；
+  `works.community_id` 为作品归属社区。
+- 成员：`POST /communities/{id}/join` 幂等；`DELETE .../join` 退出，owner 不能直接退出（409）；
+  退出主社区时把 `users.community_id` 切到其他已加入社区（最早加入），没有其他社区则 409 `home_community_locked`（事务回滚）。新用户注册自动加入默认主社区 `c1`。
+- 发帖归属：`POST /works`、`POST /works/import` 可选 `communityId`，缺省为作者主社区；
+  必须先通过 `communities::ensure_member`（社区不存在 404，不是成员 403 `not_community_member`，否则 400 `invalid_request`）。
+  回答另要求问题与回答同社区（否则 400）。
+- 角色管理：`PATCH /communities/{id}/members/{userId}/role`。平台 operator 视为任意社区 owner 级；
+  否则需本社区 owner/admin；owner 可任免 admin/moderator/member，admin 仅可管理 member/moderator 且不能任命 admin；
+  不能修改自己、不能设置/修改 owner（409 唯一约束兜底）；目标不是成员 404。
+- 查询：`GET /communities/{id}` 统计 memberCount（未注销成员）与 workCount（已发布未删除作品）；
+  成员列表按最近活跃倒序（`last_active_at, id` keyset，`role` 过滤、昵称子串搜索、排除已注销）；
+  社区作品/推荐均按 `works.community_id` 过滤，作品列表支持 `kind` 过滤。
+- 账号注销：删除成员行前记录拥有 owner 的社区；删除后把 owner 转给最早加入的其他成员（无其他成员则社区暂无 owner）。
+- 兼容：旧 `/community/members|works|recommended` 为 deprecated 别名，解析为登录用户主社区（游客默认 `c1`）。
+- 种子：`c1`（u1 owner、u2 moderator、u3/u4 member；原 6 篇作品）与 `c2`「城市漫步」（u3 owner、u4 member；演示作品 b1 文章、b2 问题）。
+
 ### 5.13 文章上传（契约 v4.3）
 
 **媒体（图片）**：`POST /media` 接收 multipart `file`，按**文件头**识别 png / jpeg / webp / gif
@@ -662,6 +716,12 @@ POST /works/{id}/publish  → draft → published，写 published_at；重复发
 
    `Session.permissions` 返回当前会话权限数组（游客为空）；角色变更后同一 token 的权限即时生效。
    运营账号由 `OPERATOR_PHONES` 登录/注册时提升；角色变更不能改自己。
+   v5.0 起新增社区级角色（`community_role`：owner/admin/moderator/member），与平台 RBAC 独立并存：
+   - 发帖/导入要求是目标社区成员（403 `not_community_member`）；回答必须与问题同社区；
+   - 加入/退出：owner 不能直接退出；退出主社区自动切换到其他已加入社区，否则 409；注册自动加入主社区；
+   - 角色管理：平台 operator 可管理任意社区；否则仅本社区 owner/admin；owner 可任免 admin/moderator/member，
+     admin 仅可管理 member/moderator 且不能任命 admin；不能改自己、不能设/改 owner；
+   - 注销 owner 时社区 owner 转给最早加入的其他成员；旧 `/community/*` 保留为兼容别名（deprecated）。
 6. 无跨域需求（同源部署），CORS 默认关闭；如接管理后台再按来源白名单开启。
 
 ## 8. 配置、迁移与运维
@@ -759,6 +819,7 @@ UV 的「天」按 `UV_DAY_TZ` 归日（默认 UTC，例如 `+08:00`），与 T+
 - **v4.8.1**（契约子模块 `bd3138a`）：`PATCH /me` `avatarColor` 声明 8 色枚举；新增 `schemathesis.toml` 关闭契约测试自动注册/登录。
 - **v4.9.0**（契约子模块 `dad7940`）：新增 `PATCH /me/password`（修改密码，保留当前会话）与 `POST /auth/password/reset`（验证码重置，撤销全部会话）；新错误码 `invalid_current_password`（400）与 `invalid_code`（401）。
 - **v4.9.1**（契约子模块 `411b672`）：重置密码验证码错误由 `400 invalid_code` 调整为 `401 invalid_code`（凭证校验失败语义）。
+- **v5.0.0**（契约子模块 `3e57b64`）：社区维度——多社区资料与 `community_members`（迁移 `0010`），社区详情/成员/加入退出/我的社区/角色管理，社区作品与推荐按社区隔离（支持 `kind` 筛选），发帖归属社区与回答同社区校验；旧 `/community/*` 标记 deprecated 兼容别名；种子新增社区 `c2` 与演示作品 `b1/b2`。
 
 ## 12. 契约缺口与待决问题
 

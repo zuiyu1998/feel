@@ -4,6 +4,7 @@ use serde::{Deserialize, Serialize};
 use time::OffsetDateTime;
 
 use super::ts;
+use crate::communities::{CommunityRole, CommunityStatus};
 use crate::users::UserRow;
 use crate::works::{WorkKind, WorkStatus};
 
@@ -194,7 +195,25 @@ pub struct WorkView {
     pub community_name: String,
 }
 
-/// `#/components/schemas/CommunityMember`
+/// `#/components/schemas/Community`（契约 v5.0）
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Community {
+    pub id: String,
+    pub name: String,
+    pub description: String,
+    pub avatar_color: String,
+    pub rules: String,
+    pub status: CommunityStatus,
+    pub member_count: i64,
+    pub work_count: i64,
+    #[serde(with = "ts")]
+    pub created_at: OffsetDateTime,
+    pub joined: bool,
+    pub my_role: Option<CommunityRole>,
+}
+
+/// `#/components/schemas/CommunityMember`（契约 v5.0：含社区角色与加入时间）
 #[derive(Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct CommunityMember {
@@ -202,6 +221,36 @@ pub struct CommunityMember {
     pub badge_count: i64,
     #[serde(with = "ts")]
     pub last_active_at: OffsetDateTime,
+    pub role: CommunityRole,
+    #[serde(with = "ts")]
+    pub joined_at: OffsetDateTime,
+}
+
+/// `#/components/schemas/CommunityMembership`（契约 v5.0）
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CommunityMembership {
+    pub community_id: String,
+    pub role: CommunityRole,
+    #[serde(with = "ts")]
+    pub joined_at: OffsetDateTime,
+}
+
+/// `#/components/schemas/MyCommunity`（契约 v5.0）
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct MyCommunity {
+    pub community: Community,
+    pub role: CommunityRole,
+    #[serde(with = "ts")]
+    pub joined_at: OffsetDateTime,
+}
+
+/// `PATCH /communities/{id}/members/{userId}/role` 请求体（契约 v5.0）
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ChangeCommunityRoleRequest {
+    pub role: String,
 }
 
 /// `POST /works/{id}/views` 响应
@@ -556,6 +605,8 @@ pub struct CreateWorkRequest {
     pub duration_seconds: Option<i32>,
     #[serde(default)]
     pub question_id: Option<String>,
+    #[serde(default)]
+    pub community_id: Option<String>,
 }
 
 /// `PATCH /works/{id}` 请求体（只改草稿；缺省字段保持原值）。

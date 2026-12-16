@@ -64,7 +64,7 @@ async fn seed_database() -> Result<(), Box<dyn Error>> {
     seed::reset(&pool).await?;
     seed::demo_dataset(&pool).await?;
     tracing::info!(
-        "演示数据已写入（4 位用户、5 篇已发布作品、1 篇草稿、4 条评论、4 条徽章规则、9 次派发）"
+        "演示数据已写入（2 个社区、4 位用户、7 篇已发布作品、1 篇草稿、4 条评论、4 条徽章规则、9 次派发）"
     );
     Ok(())
 }

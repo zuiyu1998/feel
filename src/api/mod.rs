@@ -21,6 +21,7 @@ use crate::activity::handler as activity_handler;
 use crate::auth::{self, AuthUser, MaybeUser};
 use crate::badges::handler as badges_handler;
 use crate::comments::handler as comments_handler;
+use crate::communities::handler as communities_handler;
 use crate::config::Config;
 use crate::error::ApiError;
 use crate::media::handler as media_handler;
@@ -77,11 +78,33 @@ pub fn router(state: AppState) -> Router {
             post(reactions_handler::post_reaction),
         )
         .route("/me/works", get(works_handler::my_works))
+        .route("/me/communities", get(communities_handler::my_communities))
         .route("/community/members", get(works_handler::community_members))
         .route("/community/works", get(works_handler::community_works))
         .route(
             "/community/works/recommended",
             get(works_handler::recommended_works),
+        )
+        .route("/communities/{id}", get(communities_handler::get_community))
+        .route(
+            "/communities/{id}/members",
+            get(communities_handler::list_members),
+        )
+        .route(
+            "/communities/{id}/members/{userId}/role",
+            patch(communities_handler::set_member_role),
+        )
+        .route(
+            "/communities/{id}/join",
+            post(communities_handler::join).delete(communities_handler::leave),
+        )
+        .route(
+            "/communities/{id}/works",
+            get(works_handler::community_works_by_id),
+        )
+        .route(
+            "/communities/{id}/works/recommended",
+            get(works_handler::community_recommended_by_id),
         )
         .route("/works", post(works_handler::create_work))
         .route("/works/import", post(works_handler::import_work))

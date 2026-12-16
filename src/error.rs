@@ -71,6 +71,15 @@ pub enum ApiError {
     /// 登录未注册手机号（契约 v4.4）。
     #[error("account_not_found")]
     AccountNotFound,
+    /// 不是目标社区成员（发帖/导入，契约 v5.0）。
+    #[error("not_community_member")]
+    NotCommunityMember,
+    /// 社区 owner 不能直接退出（契约 v5.0）。
+    #[error("owner_cannot_leave")]
+    OwnerCannotLeave,
+    /// 退出主社区后没有其他已加入社区（契约 v5.0）。
+    #[error("home_community_locked")]
+    HomeCommunityLocked,
     /// 其它参数校验失败：统一 `400 invalid_request`，message 说明具体原因。
     #[error("{0}")]
     Invalid(&'static str),
@@ -113,6 +122,9 @@ impl ApiError {
             ApiError::PayloadTooLarge => "payload_too_large",
             ApiError::PhoneExists => "phone_exists",
             ApiError::AccountNotFound => "account_not_found",
+            ApiError::NotCommunityMember => "not_community_member",
+            ApiError::OwnerCannotLeave => "owner_cannot_leave",
+            ApiError::HomeCommunityLocked => "home_community_locked",
             ApiError::InvalidPhone => "invalid_phone",
             ApiError::InvalidPassword => "invalid_password",
             ApiError::InvalidCredentials => "invalid_credentials",
@@ -133,7 +145,7 @@ impl ApiError {
             | ApiError::LikeRequiresLogin
             | ApiError::InvalidCredentials
             | ApiError::InvalidCode => StatusCode::UNAUTHORIZED,
-            ApiError::Forbidden => StatusCode::FORBIDDEN,
+            ApiError::Forbidden | ApiError::NotCommunityMember => StatusCode::FORBIDDEN,
             ApiError::NotFound | ApiError::AccountNotFound => StatusCode::NOT_FOUND,
             ApiError::InvalidPhone
             | ApiError::InvalidPassword
@@ -147,7 +159,10 @@ impl ApiError {
             ApiError::NicknameTaken | ApiError::NicknameLocked | ApiError::PhoneExists => {
                 StatusCode::CONFLICT
             }
-            ApiError::WorkLocked | ApiError::AlreadyPublished => StatusCode::CONFLICT,
+            ApiError::WorkLocked
+            | ApiError::AlreadyPublished
+            | ApiError::OwnerCannotLeave
+            | ApiError::HomeCommunityLocked => StatusCode::CONFLICT,
             ApiError::AlreadyReported | ApiError::AlreadyResolved | ApiError::NotPublished => {
                 StatusCode::CONFLICT
             }
@@ -181,6 +196,9 @@ impl ApiError {
             ApiError::PayloadTooLarge => "文件过大",
             ApiError::PhoneExists => "该手机号已注册",
             ApiError::AccountNotFound => "账号不存在，请先注册",
+            ApiError::NotCommunityMember => "你不是该社区成员",
+            ApiError::OwnerCannotLeave => "社区所有者不能直接退出，需先转让",
+            ApiError::HomeCommunityLocked => "至少需要保留一个已加入的社区",
             ApiError::AlreadyReported => "你已经举报过这条评论了",
             ApiError::AlreadyResolved => "该举报已经处理过了",
             ApiError::NotPublished => "作品当前不是已发布状态",

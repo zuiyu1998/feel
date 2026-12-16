@@ -7,6 +7,7 @@ pub mod api;
 pub mod auth;
 pub mod badges;
 pub mod comments;
+pub mod communities;
 pub mod config;
 pub mod db;
 #[cfg(any(debug_assertions, feature = "dev-api"))]
