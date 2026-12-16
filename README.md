@@ -147,6 +147,15 @@ CARGO_MIRROR=sparse+https://mirrors.tuna.tsinghua.edu.cn/crates.io-index/ docker
 CARGO_MIRROR= docker compose up -d --build
 ```
 
+运行时镜像的 apt 源默认替换为清华镜像（`mirrors.tuna.tsinghua.edu.cn`）；可换其他镜像或置空使用官方源：
+
+```sh
+# 换成中科大源
+APT_MIRROR=mirrors.ustc.edu.cn docker compose up -d --build
+# 使用官方源（海外构建）
+APT_MIRROR= docker compose up -d --build
+```
+
 ## 测试
 
 单元测试不需要数据库；集成测试需要一个可清空的 PostgreSQL 库（会 `TRUNCATE users CASCADE`）：

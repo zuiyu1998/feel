@@ -35,8 +35,18 @@ RUN touch src/main.rs src/lib.rs \
     && strip target/release/feel
 
 FROM ${RUNTIME_IMAGE} AS runtime
+ARG APT_MIRROR=mirrors.tuna.tsinghua.edu.cn
 
-RUN apt-get update \
+# 把 Debian 官方源替换为国内镜像（deb822 的 debian.sources 与旧式 sources.list 都处理）；
+# 传空字符串则使用官方源（例如在海外构建）。
+RUN if [ -n "$APT_MIRROR" ]; then \
+      for file in /etc/apt/sources.list /etc/apt/sources.list.d/*.sources /etc/apt/sources.list.d/*.list; do \
+        if [ -f "$file" ]; then \
+          sed -i "s|deb.debian.org|${APT_MIRROR}|g; s|security.debian.org|${APT_MIRROR}|g" "$file"; \
+        fi; \
+      done; \
+    fi \
+    && apt-get update \
     && apt-get install -y --no-install-recommends ca-certificates curl \
     && rm -rf /var/lib/apt/lists/* \
     && useradd --system --uid 10001 --create-home feel

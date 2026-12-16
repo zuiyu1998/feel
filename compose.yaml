@@ -25,6 +25,7 @@ services:
         RUST_IMAGE: ${RUST_IMAGE:-rust:1-bookworm}
         RUNTIME_IMAGE: ${RUNTIME_IMAGE:-debian:bookworm-slim}
         CARGO_MIRROR: ${CARGO_MIRROR:-sparse+https://rsproxy.cn/index/}
+        APT_MIRROR: ${APT_MIRROR:-mirrors.tuna.tsinghua.edu.cn}
     image: feel-api:${FEEL_TAG:-dev}
     restart: unless-stopped
     depends_on:
