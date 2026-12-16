@@ -93,6 +93,27 @@ pub fn router(state: AppState) -> Router {
             "/communities/{id}",
             get(communities_handler::get_community).patch(communities_handler::update_community),
         )
+        .route("/communities/{id}/stats", get(communities_handler::stats))
+        .route(
+            "/communities/{id}/owner",
+            put(communities_handler::transfer_owner),
+        )
+        .route(
+            "/communities/{id}/members/{userId}",
+            delete(communities_handler::remove_member),
+        )
+        .route(
+            "/communities/{id}/members/{userId}/mute",
+            post(communities_handler::mute_member).delete(communities_handler::unmute_member),
+        )
+        .route(
+            "/communities/{id}/bans",
+            post(communities_handler::ban_member),
+        )
+        .route(
+            "/communities/{id}/bans/{userId}",
+            delete(communities_handler::unban_member),
+        )
         .route(
             "/communities/{id}/announcements",
             get(communities_handler::list_announcements)

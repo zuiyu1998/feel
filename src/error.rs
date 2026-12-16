@@ -89,6 +89,12 @@ pub enum ApiError {
     /// 社区置顶数量已达上限（契约 v5.1）。
     #[error("pin_limit_reached")]
     PinLimitReached,
+    /// 用户已被该社区封禁（契约 v5.2）。
+    #[error("community_banned")]
+    CommunityBanned,
+    /// 用户在该社区被禁言（契约 v5.2）。
+    #[error("community_muted")]
+    CommunityMuted,
     /// 其它参数校验失败：统一 `400 invalid_request`，message 说明具体原因。
     #[error("{0}")]
     Invalid(&'static str),
@@ -137,6 +143,8 @@ impl ApiError {
             ApiError::CommunityNameTaken => "community_name_taken",
             ApiError::CommunityLimitReached => "community_limit_reached",
             ApiError::PinLimitReached => "pin_limit_reached",
+            ApiError::CommunityBanned => "community_banned",
+            ApiError::CommunityMuted => "community_muted",
             ApiError::InvalidPhone => "invalid_phone",
             ApiError::InvalidPassword => "invalid_password",
             ApiError::InvalidCredentials => "invalid_credentials",
@@ -157,7 +165,10 @@ impl ApiError {
             | ApiError::LikeRequiresLogin
             | ApiError::InvalidCredentials
             | ApiError::InvalidCode => StatusCode::UNAUTHORIZED,
-            ApiError::Forbidden | ApiError::NotCommunityMember => StatusCode::FORBIDDEN,
+            ApiError::Forbidden
+            | ApiError::NotCommunityMember
+            | ApiError::CommunityBanned
+            | ApiError::CommunityMuted => StatusCode::FORBIDDEN,
             ApiError::NotFound | ApiError::AccountNotFound => StatusCode::NOT_FOUND,
             ApiError::InvalidPhone
             | ApiError::InvalidPassword
@@ -217,6 +228,8 @@ impl ApiError {
             ApiError::CommunityNameTaken => "社区名称已被占用",
             ApiError::CommunityLimitReached => "创建的社区数量已达上限",
             ApiError::PinLimitReached => "置顶作品数量已达上限",
+            ApiError::CommunityBanned => "你已被该社区封禁",
+            ApiError::CommunityMuted => "你已被该社区禁言，暂时无法发言",
             ApiError::AlreadyReported => "你已经举报过这条评论了",
             ApiError::AlreadyResolved => "该举报已经处理过了",
             ApiError::NotPublished => "作品当前不是已发布状态",

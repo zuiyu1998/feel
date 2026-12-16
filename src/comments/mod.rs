@@ -178,6 +178,15 @@ pub async fn create(
 ) -> Result<Comment, ApiError> {
     let body = validate_body(body)?;
 
+    if let Some(community_id) =
+        sqlx::query_scalar::<_, String>("SELECT community_id FROM works WHERE id = $1")
+            .bind(work_id)
+            .fetch_optional(pool)
+            .await?
+    {
+        crate::communities::ensure_not_restricted(pool, &community_id, author_id).await?;
+    }
+
     let mut tx = pool.begin().await?;
 
     let (root_id, reply_to) = match parent_id {

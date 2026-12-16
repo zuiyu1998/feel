@@ -2,10 +2,11 @@
 
 use serde::{Deserialize, Serialize};
 use sqlx::{FromRow, PgPool};
-use time::OffsetDateTime;
+use time::{Duration, OffsetDateTime};
 
 use crate::api::dto::{
-    Announcement, Community, CommunityMember, CommunityMembership, CommunityPin, MyCommunity,
+    Announcement, Community, CommunityMember, CommunityMembership, CommunityPin, CommunitySanction,
+    CommunityStats, MyCommunity,
 };
 use crate::error::ApiError;
 use crate::users::{UserRole, UserRow};
@@ -248,6 +249,16 @@ pub async fn join(
         .await?;
     if exists.is_none() {
         return Err(ApiError::NotFound);
+    }
+    let banned: Option<bool> = sqlx::query_scalar(
+        "SELECT banned FROM community_bans WHERE community_id = $1 AND user_id = $2",
+    )
+    .bind(community_id)
+    .bind(user_id)
+    .fetch_optional(&mut *tx)
+    .await?;
+    if banned == Some(true) {
+        return Err(ApiError::CommunityBanned);
     }
     sqlx::query(
         "INSERT INTO community_members (community_id, user_id, role) VALUES ($1, $2, 'member') \
@@ -1094,4 +1105,622 @@ pub async fn pin_cursor_time(
     .bind(kind)
     .fetch_optional(pool)
     .await
+}
+
+pub const MAX_SANCTION_REASON_CHARS: usize = 200;
+pub const MAX_MUTE_SECONDS: i64 = 2_592_000;
+
+/// 处分记录行（封禁 / 禁言）。
+#[derive(Debug, Clone, FromRow)]
+pub struct SanctionRow {
+    pub community_id: String,
+    pub user_id: String,
+    pub banned: bool,
+    pub muted_until: Option<OffsetDateTime>,
+    pub reason: String,
+    pub created_at: OffsetDateTime,
+}
+
+impl From<SanctionRow> for CommunitySanction {
+    fn from(row: SanctionRow) -> Self {
+        Self {
+            community_id: row.community_id,
+            user_id: row.user_id,
+            banned: row.banned,
+            muted_until: row.muted_until,
+            reason: row.reason,
+            created_at: row.created_at,
+        }
+    }
+}
+
+#[derive(Debug, Clone, FromRow)]
+struct StatsRow {
+    community_id: String,
+    member_count: i64,
+    work_count: i64,
+    total_views: i64,
+    total_unique_views: i64,
+    total_saves: i64,
+    total_likes: i64,
+    comment_count: i64,
+    new_members_7d: i64,
+    new_works_7d: i64,
+}
+
+impl From<StatsRow> for CommunityStats {
+    fn from(row: StatsRow) -> Self {
+        Self {
+            community_id: row.community_id,
+            member_count: row.member_count,
+            work_count: row.work_count,
+            total_views: row.total_views,
+            total_unique_views: row.total_unique_views,
+            total_saves: row.total_saves,
+            total_likes: row.total_likes,
+            comment_count: row.comment_count,
+            new_members_7d: row.new_members_7d,
+            new_works_7d: row.new_works_7d,
+        }
+    }
+}
+
+fn validate_sanction_reason(reason: Option<&str>) -> Result<String, ApiError> {
+    let Some(value) = reason else {
+        return Ok(String::new());
+    };
+    sanitize_text(value, MAX_SANCTION_REASON_CHARS, "原因最多 200 字")
+}
+
+/// 禁言/封禁限制检查：封禁 → `community_banned`；禁言未到期 → `community_muted`。
+pub async fn ensure_not_restricted(
+    pool: &PgPool,
+    community_id: &str,
+    user_id: &str,
+) -> Result<(), ApiError> {
+    let row: Option<(bool, Option<OffsetDateTime>)> = sqlx::query_as(
+        "SELECT banned, muted_until FROM community_bans WHERE community_id = $1 AND user_id = $2",
+    )
+    .bind(community_id)
+    .bind(user_id)
+    .fetch_optional(pool)
+    .await?;
+    if let Some((banned, muted_until)) = row {
+        if banned {
+            return Err(ApiError::CommunityBanned);
+        }
+        if let Some(until) = muted_until
+            && until > OffsetDateTime::now_utc()
+        {
+            return Err(ApiError::CommunityMuted);
+        }
+    }
+    Ok(())
+}
+
+/// 发帖/导入校验：社区存在 → 未被封禁/禁言 → 是社区成员。
+pub async fn ensure_can_post(
+    pool: &PgPool,
+    community_id: &str,
+    user_id: &str,
+) -> Result<(), ApiError> {
+    ensure_exists(pool, community_id).await?;
+    ensure_not_restricted(pool, community_id, user_id).await?;
+    let member: Option<i32> = sqlx::query_scalar(
+        "SELECT 1 FROM community_members WHERE community_id = $1 AND user_id = $2",
+    )
+    .bind(community_id)
+    .bind(user_id)
+    .fetch_optional(pool)
+    .await?;
+    if member.is_none() {
+        return Err(ApiError::NotCommunityMember);
+    }
+    Ok(())
+}
+
+/// 移除成员时同步主社区：若目标主社区是本社区，切到其最早加入的其他社区；无其他社区返回 409。
+async fn switch_primary_if_needed(
+    tx: &mut sqlx::PgConnection,
+    community_id: &str,
+    user_id: &str,
+) -> Result<(), ApiError> {
+    let primary: Option<String> =
+        sqlx::query_scalar("SELECT community_id FROM users WHERE id = $1")
+            .bind(user_id)
+            .fetch_optional(&mut *tx)
+            .await?;
+    if primary.as_deref() != Some(community_id) {
+        return Ok(());
+    }
+    let next: Option<String> = sqlx::query_scalar(
+        "SELECT community_id FROM community_members WHERE user_id = $1 \
+         ORDER BY joined_at ASC, community_id ASC LIMIT 1",
+    )
+    .bind(user_id)
+    .fetch_optional(&mut *tx)
+    .await?;
+    let Some(next) = next else {
+        return Err(ApiError::HomeCommunityLocked);
+    };
+    sqlx::query("UPDATE users SET community_id = $2 WHERE id = $1")
+        .bind(user_id)
+        .bind(&next)
+        .execute(&mut *tx)
+        .await?;
+    Ok(())
+}
+
+/// 移除社区成员（owner/admin 或平台 operator）。
+///
+/// 规则：不能移除自己、不能移除 owner；admin 不能移除 admin；
+/// 若目标是本社区主社区成员则切换其主社区，无其他已加入社区返回 409 `home_community_locked`。
+pub async fn remove_member(
+    pool: &PgPool,
+    community_id: &str,
+    actor: &UserRow,
+    target_user_id: &str,
+) -> Result<(), ApiError> {
+    if actor.id == target_user_id {
+        return Err(ApiError::Invalid("不能移除自己，请使用退出社区"));
+    }
+    let mut tx = pool.begin().await?;
+    let exists: Option<i32> = sqlx::query_scalar("SELECT 1 FROM communities WHERE id = $1")
+        .bind(community_id)
+        .fetch_optional(&mut *tx)
+        .await?;
+    if exists.is_none() {
+        return Err(ApiError::NotFound);
+    }
+    let actor_role = if actor.role == UserRole::Operator {
+        Some(CommunityRole::Owner)
+    } else {
+        let role: Option<CommunityRole> = sqlx::query_scalar(
+            "SELECT role FROM community_members WHERE community_id = $1 AND user_id = $2",
+        )
+        .bind(community_id)
+        .bind(&actor.id)
+        .fetch_optional(&mut *tx)
+        .await?;
+        role.filter(|role| role.can_manage_members())
+    };
+    let Some(actor_role) = actor_role else {
+        return Err(ApiError::Forbidden);
+    };
+    let target_role: Option<CommunityRole> = sqlx::query_scalar(
+        "SELECT role FROM community_members WHERE community_id = $1 AND user_id = $2 FOR UPDATE",
+    )
+    .bind(community_id)
+    .bind(target_user_id)
+    .fetch_optional(&mut *tx)
+    .await?;
+    let Some(target_role) = target_role else {
+        return Err(ApiError::NotFound);
+    };
+    if target_role == CommunityRole::Owner {
+        return Err(ApiError::Forbidden);
+    }
+    if actor_role == CommunityRole::Admin && target_role == CommunityRole::Admin {
+        return Err(ApiError::Forbidden);
+    }
+
+    sqlx::query("DELETE FROM community_members WHERE community_id = $1 AND user_id = $2")
+        .bind(community_id)
+        .bind(target_user_id)
+        .execute(&mut *tx)
+        .await?;
+    switch_primary_if_needed(&mut tx, community_id, target_user_id).await?;
+    tx.commit().await?;
+    Ok(())
+}
+
+/// 转让社区 owner：当前 owner 或平台 operator；原 owner 降为 admin，目标成为新 owner。
+pub async fn transfer_owner(
+    pool: &PgPool,
+    community_id: &str,
+    actor: &UserRow,
+    target_user_id: &str,
+) -> Result<MemberRow, ApiError> {
+    if actor.id == target_user_id {
+        return Err(ApiError::Invalid("不能把 owner 转让给自己"));
+    }
+    let mut tx = pool.begin().await?;
+    let exists: Option<i32> = sqlx::query_scalar("SELECT 1 FROM communities WHERE id = $1")
+        .bind(community_id)
+        .fetch_optional(&mut *tx)
+        .await?;
+    if exists.is_none() {
+        return Err(ApiError::NotFound);
+    }
+    let actor_role: Option<CommunityRole> = sqlx::query_scalar(
+        "SELECT role FROM community_members WHERE community_id = $1 AND user_id = $2",
+    )
+    .bind(community_id)
+    .bind(&actor.id)
+    .fetch_optional(&mut *tx)
+    .await?;
+    if actor.role != UserRole::Operator && actor_role != Some(CommunityRole::Owner) {
+        return Err(ApiError::Forbidden);
+    }
+    let target_role: Option<CommunityRole> = sqlx::query_scalar(
+        "SELECT role FROM community_members WHERE community_id = $1 AND user_id = $2 FOR UPDATE",
+    )
+    .bind(community_id)
+    .bind(target_user_id)
+    .fetch_optional(&mut *tx)
+    .await?;
+    let Some(target_role) = target_role else {
+        return Err(ApiError::NotFound);
+    };
+    if target_role == CommunityRole::Owner {
+        return Err(ApiError::Invalid("目标已是社区 owner"));
+    }
+    let current_owner: Option<String> = sqlx::query_scalar(
+        "SELECT user_id FROM community_members WHERE community_id = $1 AND role = 'owner' FOR UPDATE",
+    )
+    .bind(community_id)
+    .fetch_optional(&mut *tx)
+    .await?;
+    if let Some(owner_id) = current_owner {
+        sqlx::query(
+            "UPDATE community_members SET role = 'admin' \
+             WHERE community_id = $1 AND user_id = $2",
+        )
+        .bind(community_id)
+        .bind(&owner_id)
+        .execute(&mut *tx)
+        .await?;
+    }
+    sqlx::query(
+        "UPDATE community_members SET role = 'owner' WHERE community_id = $1 AND user_id = $2",
+    )
+    .bind(community_id)
+    .bind(target_user_id)
+    .execute(&mut *tx)
+    .await?;
+
+    let member = fetch_member(&mut tx, community_id, target_user_id)
+        .await?
+        .ok_or(ApiError::NotFound)?;
+    tx.commit().await?;
+    Ok(member)
+}
+
+/// 禁言社区成员：owner/admin/moderator 或平台 operator；
+/// moderator 只能禁言 member；admin 不能禁言 admin/owner；不能禁言 owner/自己/已封禁成员。
+pub async fn mute_member(
+    pool: &PgPool,
+    community_id: &str,
+    actor: &UserRow,
+    target_user_id: &str,
+    duration_seconds: i64,
+    reason: Option<&str>,
+) -> Result<SanctionRow, ApiError> {
+    if !(1..=MAX_MUTE_SECONDS).contains(&duration_seconds) {
+        return Err(ApiError::Invalid("durationSeconds 需在 1–2592000 秒之间"));
+    }
+    let reason = validate_sanction_reason(reason)?;
+    if actor.id == target_user_id {
+        return Err(ApiError::Invalid("不能禁言自己"));
+    }
+    let mut tx = pool.begin().await?;
+    let exists: Option<i32> = sqlx::query_scalar("SELECT 1 FROM communities WHERE id = $1")
+        .bind(community_id)
+        .fetch_optional(&mut *tx)
+        .await?;
+    if exists.is_none() {
+        return Err(ApiError::NotFound);
+    }
+    let actor_role = if actor.role == UserRole::Operator {
+        Some(CommunityRole::Owner)
+    } else {
+        let role: Option<CommunityRole> = sqlx::query_scalar(
+            "SELECT role FROM community_members WHERE community_id = $1 AND user_id = $2",
+        )
+        .bind(community_id)
+        .bind(&actor.id)
+        .fetch_optional(&mut *tx)
+        .await?;
+        role.filter(|role| {
+            matches!(
+                role,
+                CommunityRole::Owner | CommunityRole::Admin | CommunityRole::Moderator
+            )
+        })
+    };
+    let Some(actor_role) = actor_role else {
+        return Err(ApiError::Forbidden);
+    };
+    let target_role: Option<CommunityRole> = sqlx::query_scalar(
+        "SELECT role FROM community_members WHERE community_id = $1 AND user_id = $2 FOR UPDATE",
+    )
+    .bind(community_id)
+    .bind(target_user_id)
+    .fetch_optional(&mut *tx)
+    .await?;
+    let Some(target_role) = target_role else {
+        return Err(ApiError::NotFound);
+    };
+    if target_role == CommunityRole::Owner {
+        return Err(ApiError::Forbidden);
+    }
+    let allowed = match actor_role {
+        CommunityRole::Owner => true,
+        CommunityRole::Admin => target_role != CommunityRole::Admin,
+        CommunityRole::Moderator => target_role == CommunityRole::Member,
+        CommunityRole::Member => false,
+    };
+    if !allowed {
+        return Err(ApiError::Forbidden);
+    }
+    let existing: Option<bool> = sqlx::query_scalar(
+        "SELECT banned FROM community_bans WHERE community_id = $1 AND user_id = $2 FOR UPDATE",
+    )
+    .bind(community_id)
+    .bind(target_user_id)
+    .fetch_optional(&mut *tx)
+    .await?;
+    if existing == Some(true) {
+        return Err(ApiError::Invalid("该成员已被封禁"));
+    }
+    let muted_until = OffsetDateTime::now_utc() + Duration::seconds(duration_seconds);
+    let row = sqlx::query_as::<_, SanctionRow>(
+        "INSERT INTO community_bans \
+            (community_id, user_id, banned, muted_until, reason, banned_by) \
+         VALUES ($1, $2, false, $3, $4, $5) \
+         ON CONFLICT (community_id, user_id) DO UPDATE \
+         SET muted_until = EXCLUDED.muted_until, reason = EXCLUDED.reason, \
+             banned_by = EXCLUDED.banned_by, updated_at = now() \
+         RETURNING community_id, user_id, banned, muted_until, reason, created_at",
+    )
+    .bind(community_id)
+    .bind(target_user_id)
+    .bind(muted_until)
+    .bind(&reason)
+    .bind(&actor.id)
+    .fetch_one(&mut *tx)
+    .await?;
+    tx.commit().await?;
+    Ok(row)
+}
+
+/// 解除禁言（owner/admin/moderator 或平台 operator）；无有效禁言返回 404。
+pub async fn unmute_member(
+    pool: &PgPool,
+    community_id: &str,
+    actor: &UserRow,
+    target_user_id: &str,
+) -> Result<(), ApiError> {
+    let mut tx = pool.begin().await?;
+    let exists: Option<i32> = sqlx::query_scalar("SELECT 1 FROM communities WHERE id = $1")
+        .bind(community_id)
+        .fetch_optional(&mut *tx)
+        .await?;
+    if exists.is_none() {
+        return Err(ApiError::NotFound);
+    }
+    let actor_role = if actor.role == UserRole::Operator {
+        Some(CommunityRole::Owner)
+    } else {
+        let role: Option<CommunityRole> = sqlx::query_scalar(
+            "SELECT role FROM community_members WHERE community_id = $1 AND user_id = $2",
+        )
+        .bind(community_id)
+        .bind(&actor.id)
+        .fetch_optional(&mut *tx)
+        .await?;
+        role.filter(|role| {
+            matches!(
+                role,
+                CommunityRole::Owner | CommunityRole::Admin | CommunityRole::Moderator
+            )
+        })
+    };
+    if actor_role.is_none() {
+        return Err(ApiError::Forbidden);
+    }
+    let deleted = sqlx::query(
+        "DELETE FROM community_bans \
+         WHERE community_id = $1 AND user_id = $2 AND banned = false AND muted_until IS NOT NULL",
+    )
+    .bind(community_id)
+    .bind(target_user_id)
+    .execute(&mut *tx)
+    .await?
+    .rows_affected();
+    if deleted == 0 {
+        return Err(ApiError::NotFound);
+    }
+    tx.commit().await?;
+    Ok(())
+}
+
+/// 封禁社区成员：owner/admin 或平台 operator；移出社区并禁止再次加入。
+/// admin 不能封禁 admin/owner；不能封禁 owner/自己；目标须为当前成员；
+/// 若目标是其主社区成员则切换主社区，无其他已加入社区返回 409 `home_community_locked`。
+pub async fn ban_member(
+    pool: &PgPool,
+    community_id: &str,
+    actor: &UserRow,
+    target_user_id: &str,
+    reason: Option<&str>,
+) -> Result<SanctionRow, ApiError> {
+    let reason = validate_sanction_reason(reason)?;
+    if actor.id == target_user_id {
+        return Err(ApiError::Invalid("不能封禁自己"));
+    }
+    let mut tx = pool.begin().await?;
+    let exists: Option<i32> = sqlx::query_scalar("SELECT 1 FROM communities WHERE id = $1")
+        .bind(community_id)
+        .fetch_optional(&mut *tx)
+        .await?;
+    if exists.is_none() {
+        return Err(ApiError::NotFound);
+    }
+    let actor_role = if actor.role == UserRole::Operator {
+        Some(CommunityRole::Owner)
+    } else {
+        let role: Option<CommunityRole> = sqlx::query_scalar(
+            "SELECT role FROM community_members WHERE community_id = $1 AND user_id = $2",
+        )
+        .bind(community_id)
+        .bind(&actor.id)
+        .fetch_optional(&mut *tx)
+        .await?;
+        role.filter(|role| role.can_manage_members())
+    };
+    let Some(actor_role) = actor_role else {
+        return Err(ApiError::Forbidden);
+    };
+    let banned_row: Option<SanctionRow> = sqlx::query_as(
+        "SELECT community_id, user_id, banned, muted_until, reason, created_at \
+         FROM community_bans WHERE community_id = $1 AND user_id = $2 FOR UPDATE",
+    )
+    .bind(community_id)
+    .bind(target_user_id)
+    .fetch_optional(&mut *tx)
+    .await?;
+    if let Some(row) = banned_row
+        && row.banned
+    {
+        return Err(ApiError::Invalid("该成员已被封禁"));
+    }
+    let target_role: Option<CommunityRole> = sqlx::query_scalar(
+        "SELECT role FROM community_members WHERE community_id = $1 AND user_id = $2 FOR UPDATE",
+    )
+    .bind(community_id)
+    .bind(target_user_id)
+    .fetch_optional(&mut *tx)
+    .await?;
+    let Some(target_role) = target_role else {
+        return Err(ApiError::NotFound);
+    };
+    if target_role == CommunityRole::Owner {
+        return Err(ApiError::Forbidden);
+    }
+    if actor_role == CommunityRole::Admin && target_role == CommunityRole::Admin {
+        return Err(ApiError::Forbidden);
+    }
+
+    sqlx::query("DELETE FROM community_members WHERE community_id = $1 AND user_id = $2")
+        .bind(community_id)
+        .bind(target_user_id)
+        .execute(&mut *tx)
+        .await?;
+    switch_primary_if_needed(&mut tx, community_id, target_user_id).await?;
+
+    let row = sqlx::query_as::<_, SanctionRow>(
+        "INSERT INTO community_bans \
+            (community_id, user_id, banned, muted_until, reason, banned_by) \
+         VALUES ($1, $2, true, NULL, $3, $4) \
+         ON CONFLICT (community_id, user_id) DO UPDATE \
+         SET banned = true, muted_until = NULL, reason = EXCLUDED.reason, \
+             banned_by = EXCLUDED.banned_by, updated_at = now() \
+         RETURNING community_id, user_id, banned, muted_until, reason, created_at",
+    )
+    .bind(community_id)
+    .bind(target_user_id)
+    .bind(&reason)
+    .bind(&actor.id)
+    .fetch_one(&mut *tx)
+    .await?;
+    tx.commit().await?;
+    Ok(row)
+}
+
+/// 解除封禁（owner/admin 或平台 operator）；无有效封禁返回 404。
+pub async fn unban_member(
+    pool: &PgPool,
+    community_id: &str,
+    actor: &UserRow,
+    target_user_id: &str,
+) -> Result<(), ApiError> {
+    let mut tx = pool.begin().await?;
+    let exists: Option<i32> = sqlx::query_scalar("SELECT 1 FROM communities WHERE id = $1")
+        .bind(community_id)
+        .fetch_optional(&mut *tx)
+        .await?;
+    if exists.is_none() {
+        return Err(ApiError::NotFound);
+    }
+    let actor_role = if actor.role == UserRole::Operator {
+        Some(CommunityRole::Owner)
+    } else {
+        let role: Option<CommunityRole> = sqlx::query_scalar(
+            "SELECT role FROM community_members WHERE community_id = $1 AND user_id = $2",
+        )
+        .bind(community_id)
+        .bind(&actor.id)
+        .fetch_optional(&mut *tx)
+        .await?;
+        role.filter(|role| role.can_manage_members())
+    };
+    if actor_role.is_none() {
+        return Err(ApiError::Forbidden);
+    }
+    let row: Option<(bool, Option<OffsetDateTime>)> = sqlx::query_as(
+        "SELECT banned, muted_until FROM community_bans \
+         WHERE community_id = $1 AND user_id = $2 FOR UPDATE",
+    )
+    .bind(community_id)
+    .bind(target_user_id)
+    .fetch_optional(&mut *tx)
+    .await?;
+    let Some((banned, muted_until)) = row else {
+        return Err(ApiError::NotFound);
+    };
+    if !banned {
+        return Err(ApiError::NotFound);
+    }
+    if muted_until.is_some() {
+        sqlx::query(
+            "UPDATE community_bans SET banned = false, updated_at = now() \
+             WHERE community_id = $1 AND user_id = $2",
+        )
+        .bind(community_id)
+        .bind(target_user_id)
+        .execute(&mut *tx)
+        .await?;
+    } else {
+        sqlx::query("DELETE FROM community_bans WHERE community_id = $1 AND user_id = $2")
+            .bind(community_id)
+            .bind(target_user_id)
+            .execute(&mut *tx)
+            .await?;
+    }
+    tx.commit().await?;
+    Ok(())
+}
+
+/// 社区统计（成员数、已发布作品数、阅读/收藏/点赞汇总、评论数、7 日新增）。
+pub async fn stats(pool: &PgPool, community_id: &str) -> Result<CommunityStats, ApiError> {
+    ensure_exists(pool, community_id).await?;
+    let row = sqlx::query_as::<_, StatsRow>(
+        "SELECT c.id AS community_id, \
+                (SELECT count(*) FROM community_members cm JOIN users u ON u.id = cm.user_id \
+                 WHERE cm.community_id = c.id AND u.deleted_at IS NULL)::bigint AS member_count, \
+                (SELECT count(*) FROM works w \
+                 WHERE w.community_id = c.id AND w.status = 'published' AND w.deleted_at IS NULL)::bigint AS work_count, \
+                COALESCE((SELECT sum(s.views) FROM works w JOIN article_stats s ON s.article_id = w.id \
+                 WHERE w.community_id = c.id AND w.status = 'published' AND w.deleted_at IS NULL), 0)::bigint AS total_views, \
+                COALESCE((SELECT sum(s.unique_views) FROM works w JOIN article_stats s ON s.article_id = w.id \
+                 WHERE w.community_id = c.id AND w.status = 'published' AND w.deleted_at IS NULL), 0)::bigint AS total_unique_views, \
+                COALESCE((SELECT sum(s.saved_by) FROM works w JOIN article_stats s ON s.article_id = w.id \
+                 WHERE w.community_id = c.id AND w.status = 'published' AND w.deleted_at IS NULL), 0)::bigint AS total_saves, \
+                COALESCE((SELECT sum(s.likes) FROM works w JOIN article_stats s ON s.article_id = w.id \
+                 WHERE w.community_id = c.id AND w.status = 'published' AND w.deleted_at IS NULL), 0)::bigint AS total_likes, \
+                (SELECT count(*) FROM comments cmt JOIN works w ON w.id = cmt.work_id \
+                 WHERE w.community_id = c.id AND w.status = 'published' AND w.deleted_at IS NULL)::bigint AS comment_count, \
+                (SELECT count(*) FROM community_members cm JOIN users u ON u.id = cm.user_id \
+                 WHERE cm.community_id = c.id AND u.deleted_at IS NULL \
+                   AND cm.joined_at >= now() - interval '7 days')::bigint AS new_members_7d, \
+                (SELECT count(*) FROM works w \
+                 WHERE w.community_id = c.id AND w.status = 'published' AND w.deleted_at IS NULL \
+                   AND w.published_at >= now() - interval '7 days')::bigint AS new_works_7d \
+         FROM communities c WHERE c.id = $1",
+    )
+    .bind(community_id)
+    .fetch_one(pool)
+    .await?;
+    Ok(row.into())
 }

@@ -4,7 +4,7 @@ Feel 社区服务端（Rust）。接口以 [docs/feel-contracts](docs/feel-contr
 
 ## 当前进度
 
-M1–M6 + P0/P1 + v2 至 v5.1 已完成：契约 v5.1 的 53 个路径 / 64 个操作全部实现（含社区维度迭代 1/2、问答、密码认证、RBAC 权限、文章上传与导入封面）。
+M1–M6 + P0/P1 + v2 至 v5.2 已完成：契约 v5.2 的 59 个路径 / 71 个操作全部实现（含社区维度迭代 1/2/3、问答、密码认证、RBAC 权限、文章上传与导入封面）。
 
 | 端点 | 说明 |
 | --- | --- |
@@ -21,11 +21,18 @@ M1–M6 + P0/P1 + v2 至 v5.1 已完成：契约 v5.1 的 53 个路径 / 64 个�
 | `POST /api/v1/communities` | 创建社区（创建者为 owner 并自动加入；每用户上限 `MAX_COMMUNITIES_PER_USER`；重名 409 `community_name_taken`、超限 409 `community_limit_reached`）（v5.1） |
 | `GET /api/v1/communities/{id}` | 社区详情：资料、成员数、已发布内容数、我的角色与是否加入、最新公告摘要 `latestAnnouncement`（v5.0/v5.1） |
 | `PATCH /api/v1/communities/{id}` | 编辑社区资料（owner/admin 或平台 operator；名称唯一冲突 409 `community_name_taken`）（v5.1） |
+| `GET /api/v1/communities/{id}/stats` | 社区统计：成员数、已发布作品数、阅读/去重阅读/收藏/点赞汇总、评论数、7 日新增成员与作品（v5.2） |
 | `GET /api/v1/communities/{id}/members` | 社区成员（`?role=&q=&limit=&cursor=`，最近活跃倒序、keyset 分页）（v5.0） |
 | `POST /api/v1/communities/{id}/join` | 加入社区（幂等，返回成员关系）（v5.0） |
 | `DELETE /api/v1/communities/{id}/join` | 退出社区（owner 409 `owner_cannot_leave`；退出主社区会切换或 409 `home_community_locked`）（v5.0） |
 | `GET /api/v1/me/communities` | 我加入的社区（含角色与加入时间）（v5.0） |
 | `PATCH /api/v1/communities/{id}/members/{userId}/role` | 设置社区成员角色（owner/admin/平台 operator；不能设 owner、不能改自己）（v5.0） |
+| `DELETE /api/v1/communities/{id}/members/{userId}` | 移除社区成员（owner/admin 或平台 operator；不能移除 owner/自己；主社区且无其他社区 409 `home_community_locked`）（v5.2） |
+| `PUT /api/v1/communities/{id}/owner` | 转让社区 owner（当前 owner 或平台 operator；原 owner 降为 admin）（v5.2） |
+| `POST /api/v1/communities/{id}/members/{userId}/mute` | 禁言成员（owner/admin/moderator 或平台 operator；`durationSeconds` 1–2592000、`reason`；返回 `CommunitySanction`）（v5.2） |
+| `DELETE /api/v1/communities/{id}/members/{userId}/mute` | 解除禁言（v5.2） |
+| `POST /api/v1/communities/{id}/bans` | 封禁成员（owner/admin 或平台 operator；移出社区并禁止再次加入；返回 `CommunitySanction`）（v5.2） |
+| `DELETE /api/v1/communities/{id}/bans/{userId}` | 解除封禁（v5.2） |
 | `GET /api/v1/communities/{id}/works` | 社区作品（WorkSummary，`?kind=&limit=&cursor=&feed=latest|pinned|featured`；feed=pinned/featured 按置顶/精选时间倒序）（v5.0/v5.1） |
 | `GET /api/v1/communities/{id}/announcements` | 社区公告列表（创建时间倒序，`?limit&cursor`）（v5.1） |
 | `POST /api/v1/communities/{id}/announcements` | 发布公告（owner/admin 或平台 operator；标题 1–100、正文 ≤2000、`pinned`）（v5.1） |
@@ -68,7 +75,7 @@ M1–M6 + P0/P1 + v2 至 v5.1 已完成：契约 v5.1 的 53 个路径 / 64 个�
 | `POST /api/v1/users/{id}/reactions` | 三档反馈（feel / want / pass），双向 feel/want 即连接 |
 | `GET /api/v1/me/badges` | 我的徽章，影响力降序最多 20 |
 | `GET /api/v1/badges/{grantId}` | 徽章详情：规则 + 证据作品 + 派发快照 |
-| `GET /api/v1/activity` | 动态：已连接/互动过的人的作品与徽章事件，倒序；`?limit&cursor` 分页 |
+| `GET /api/v1/activity` | 动态：已连接/互动过的人的作品与徽章事件，倒序；`?limit&cursor&communityId=` 分页与按社区过滤（v5.2） |
 | `POST /api/v1/dev/simulate-reads` | 演示：模拟阅读（仅开发包） |
 | `POST /api/v1/dev/advance-day` | 演示：触发 T+1 派发（仅开发包） |
 | `POST /api/v1/dev/reset` | 演示：重置种子数据（仅开发包） |
@@ -187,11 +194,11 @@ cargo test
 
 未设置 `TEST_DATABASE_URL` 时集成测试打印提示并跳过。
 
-当前：40 个单元测试 + 128 个集成测试（`tests/m1.rs`~`m6.rs`、`publish.rs`、`p1.rs`、`v2.rs`、`v3.rs`、`v4.rs`、`refresh.rs`、`account_delete.rs`、`media.rs`、`rbac.rs`、`qa.rs`、`storage.rs`、`password.rs`、`communities.rs`、`community_v2.rs`），`cargo clippy --all-targets` 无告警。
+当前：40 个单元测试 + 133 个集成测试（`tests/m1.rs`~`m6.rs`、`publish.rs`、`p1.rs`、`v2.rs`、`v3.rs`、`v4.rs`、`refresh.rs`、`account_delete.rs`、`media.rs`、`rbac.rs`、`qa.rs`、`storage.rs`、`password.rs`、`communities.rs`、`community_v2.rs`、`community_v3.rs`），`cargo clippy --all-targets` 无告警。
 
 ## 契约测试（schemathesis）
 
-契约子模块 `docs/feel-contracts` 包含 v5.1.0（commit `0cc4038`），直接对仓库里的 `openapi.yaml` 跑：
+契约子模块 `docs/feel-contracts` 包含 v5.2.0（commit `058b4b6`），直接对仓库里的 `openapi.yaml` 跑：
 
 ```sh
 cargo run -- seed
@@ -255,6 +262,7 @@ tests/storage.rs   # 方案 B 存储约束（扩展表与 kind 一致、时长>0
 tests/password.rs  # 密码注册/登录（Argon2id 哈希、密码规则、演示账号）
 tests/communities.rs # 社区维度（详情/成员/加入退出/角色/社区作品与归属、回答同社区）
 tests/community_v2.rs # 社区迭代 2（列表/创建/编辑、公告、置顶精选与 feed、举报按社区审核）
+tests/community_v3.rs # 社区迭代 3（成员移除/转让 owner、封禁禁言、社区统计、动态按社区过滤）
 Dockerfile         # 多阶段构建（依赖层缓存、非 root、健康检查）
 compose.yaml       # app + postgres 一键部署
 scripts/           # 契约测试入口（sh / ps1）

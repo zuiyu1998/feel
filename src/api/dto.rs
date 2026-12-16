@@ -339,6 +339,61 @@ pub struct CreatePinRequest {
     pub kind: String,
 }
 
+/// `#/components/schemas/CommunitySanction`（契约 v5.2）
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CommunitySanction {
+    pub community_id: String,
+    pub user_id: String,
+    pub banned: bool,
+    #[serde(with = "ts::option")]
+    pub muted_until: Option<OffsetDateTime>,
+    pub reason: String,
+    #[serde(with = "ts")]
+    pub created_at: OffsetDateTime,
+}
+
+/// `#/components/schemas/CommunityStats`（契约 v5.2）
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CommunityStats {
+    pub community_id: String,
+    pub member_count: i64,
+    pub work_count: i64,
+    pub total_views: i64,
+    pub total_unique_views: i64,
+    pub total_saves: i64,
+    pub total_likes: i64,
+    pub comment_count: i64,
+    pub new_members_7d: i64,
+    pub new_works_7d: i64,
+}
+
+/// `PUT /communities/{id}/owner` 请求体（契约 v5.2）
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct TransferOwnerRequest {
+    pub user_id: String,
+}
+
+/// `POST /communities/{id}/members/{userId}/mute` 请求体（契约 v5.2）
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct MuteMemberRequest {
+    pub duration_seconds: i64,
+    #[serde(default)]
+    pub reason: Option<String>,
+}
+
+/// `POST /communities/{id}/bans` 请求体（契约 v5.2）
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct BanMemberRequest {
+    pub user_id: String,
+    #[serde(default)]
+    pub reason: Option<String>,
+}
+
 /// `POST /works/{id}/views` 响应
 #[derive(Debug, Serialize)]
 #[serde(rename_all = "camelCase")]

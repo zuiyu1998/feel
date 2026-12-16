@@ -6,9 +6,10 @@ use axum::http::StatusCode;
 
 use crate::api::cursor::{PageQuery, page_from_pairs, parse_query, query_value};
 use crate::api::dto::{
-    Announcement, ChangeCommunityRoleRequest, Community, CommunityMember, CommunityMembership,
-    CommunityPin, CreateAnnouncementRequest, CreateCommunityRequest, CreatePinRequest, MyCommunity,
-    UpdateAnnouncementRequest, UpdateCommunityRequest,
+    Announcement, BanMemberRequest, ChangeCommunityRoleRequest, Community, CommunityMember,
+    CommunityMembership, CommunityPin, CommunitySanction, CommunityStats,
+    CreateAnnouncementRequest, CreateCommunityRequest, CreatePinRequest, MuteMemberRequest,
+    MyCommunity, TransferOwnerRequest, UpdateAnnouncementRequest, UpdateCommunityRequest,
 };
 use crate::api::{ApiJson, AppState, PathId};
 use crate::auth::{AuthUser, MaybeUser};
@@ -367,5 +368,109 @@ pub async fn remove_pin(
         _ => return Err(ApiError::Invalid("kind 必填，只能是 pin / feature")),
     };
     communities::remove_pin(&state.pool, &community_id, &work_id, kind).await?;
+    Ok(StatusCode::NO_CONTENT)
+}
+
+/// `GET /communities/{id}/stats`：社区统计（公开）。
+pub async fn stats(
+    State(state): State<AppState>,
+    PathId(id): PathId,
+) -> Result<Json<CommunityStats>, ApiError> {
+    Ok(Json(communities::stats(&state.pool, &id).await?))
+}
+
+/// `PUT /communities/{id}/owner`：转让社区 owner（当前 owner 或平台 operator）。
+pub async fn transfer_owner(
+    State(state): State<AppState>,
+    AuthUser(actor): AuthUser,
+    PathId(id): PathId,
+    ApiJson(request): ApiJson<TransferOwnerRequest>,
+) -> Result<Json<CommunityMember>, ApiError> {
+    if !crate::api::is_valid_id(&request.user_id) {
+        return Err(ApiError::Invalid("userId 不合法"));
+    }
+    let member = communities::transfer_owner(&state.pool, &id, &actor, &request.user_id).await?;
+    Ok(Json(member.into()))
+}
+
+/// `DELETE /communities/{id}/members/{userId}`：移除社区成员。
+pub async fn remove_member(
+    State(state): State<AppState>,
+    AuthUser(actor): AuthUser,
+    Path((community_id, user_id)): Path<(String, String)>,
+) -> Result<StatusCode, ApiError> {
+    if !crate::api::is_valid_id(&community_id) || !crate::api::is_valid_id(&user_id) {
+        return Err(ApiError::Invalid("id 不合法"));
+    }
+    communities::remove_member(&state.pool, &community_id, &actor, &user_id).await?;
+    Ok(StatusCode::NO_CONTENT)
+}
+
+/// `POST /communities/{id}/members/{userId}/mute`：禁言社区成员。
+pub async fn mute_member(
+    State(state): State<AppState>,
+    AuthUser(actor): AuthUser,
+    Path((community_id, user_id)): Path<(String, String)>,
+    ApiJson(request): ApiJson<MuteMemberRequest>,
+) -> Result<Json<CommunitySanction>, ApiError> {
+    if !crate::api::is_valid_id(&community_id) || !crate::api::is_valid_id(&user_id) {
+        return Err(ApiError::Invalid("id 不合法"));
+    }
+    let row = communities::mute_member(
+        &state.pool,
+        &community_id,
+        &actor,
+        &user_id,
+        request.duration_seconds,
+        request.reason.as_deref(),
+    )
+    .await?;
+    Ok(Json(row.into()))
+}
+
+/// `DELETE /communities/{id}/members/{userId}/mute`：解除禁言。
+pub async fn unmute_member(
+    State(state): State<AppState>,
+    AuthUser(actor): AuthUser,
+    Path((community_id, user_id)): Path<(String, String)>,
+) -> Result<StatusCode, ApiError> {
+    if !crate::api::is_valid_id(&community_id) || !crate::api::is_valid_id(&user_id) {
+        return Err(ApiError::Invalid("id 不合法"));
+    }
+    communities::unmute_member(&state.pool, &community_id, &actor, &user_id).await?;
+    Ok(StatusCode::NO_CONTENT)
+}
+
+/// `POST /communities/{id}/bans`：封禁社区成员（移出社区并禁止再次加入）。
+pub async fn ban_member(
+    State(state): State<AppState>,
+    AuthUser(actor): AuthUser,
+    PathId(id): PathId,
+    ApiJson(request): ApiJson<BanMemberRequest>,
+) -> Result<Json<CommunitySanction>, ApiError> {
+    if !crate::api::is_valid_id(&request.user_id) {
+        return Err(ApiError::Invalid("userId 不合法"));
+    }
+    let row = communities::ban_member(
+        &state.pool,
+        &id,
+        &actor,
+        &request.user_id,
+        request.reason.as_deref(),
+    )
+    .await?;
+    Ok(Json(row.into()))
+}
+
+/// `DELETE /communities/{id}/bans/{userId}`：解除封禁。
+pub async fn unban_member(
+    State(state): State<AppState>,
+    AuthUser(actor): AuthUser,
+    Path((community_id, user_id)): Path<(String, String)>,
+) -> Result<StatusCode, ApiError> {
+    if !crate::api::is_valid_id(&community_id) || !crate::api::is_valid_id(&user_id) {
+        return Err(ApiError::Invalid("id 不合法"));
+    }
+    communities::unban_member(&state.pool, &community_id, &actor, &user_id).await?;
     Ok(StatusCode::NO_CONTENT)
 }

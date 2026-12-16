@@ -706,7 +706,7 @@ pub async fn create_draft(
     let cover_color = validate_cover_color(&input.cover_color)?;
     let cover_url = validate_cover_url(input.cover_url.as_deref())?;
     let duration = validate_duration(input.kind, input.duration_seconds)?;
-    crate::communities::ensure_member(pool, &input.community_id, author_id).await?;
+    crate::communities::ensure_can_post(pool, &input.community_id, author_id).await?;
     let question_id = validate_question_ref(
         pool,
         input.kind,
