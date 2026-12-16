@@ -15,7 +15,7 @@ use crate::api::dto::{
 use crate::api::{ApiJson, AppState, PathId};
 use crate::auth::{AuthUser, MaybeUser};
 use crate::communities::{
-    self, CommunityInput, CommunityPatch, CommunityRole, MemberFilter, PinKind,
+    self, CommunityInput, CommunityPatch, CommunityRole, LeaderboardWindow, MemberFilter, PinKind,
 };
 use crate::error::ApiError;
 use crate::users::UserRow;
@@ -579,11 +579,18 @@ pub async fn discover_communities(
 pub async fn member_leaderboard(
     State(state): State<AppState>,
     PathId(id): PathId,
-    query: PageQuery,
+    RawQuery(raw): RawQuery,
 ) -> Result<Json<Vec<CommunityMemberRanking>>, ApiError> {
+    let pairs = parse_query(raw.as_deref());
+    let window = match query_value(&pairs, "window") {
+        Some(Some(value)) if !value.is_empty() => LeaderboardWindow::parse(&value)
+            .ok_or(ApiError::Invalid("window 只能是 all / 7d / 30d"))?,
+        _ => LeaderboardWindow::All,
+    };
+    let page = page_from_pairs(&pairs)?;
     communities::ensure_exists(&state.pool, &id).await?;
-    let limit = query.limit(Some(20))?.unwrap_or(20);
-    let rows = communities::member_leaderboard(&state.pool, &id, limit).await?;
+    let limit = page.limit(Some(20))?.unwrap_or(20);
+    let rows = communities::member_leaderboard(&state.pool, &id, window.cutoff(), limit).await?;
     let items = rows
         .into_iter()
         .enumerate()
@@ -612,11 +619,18 @@ pub async fn member_leaderboard(
 pub async fn work_leaderboard(
     State(state): State<AppState>,
     PathId(id): PathId,
-    query: PageQuery,
+    RawQuery(raw): RawQuery,
 ) -> Result<Json<Vec<CommunityWorkRanking>>, ApiError> {
+    let pairs = parse_query(raw.as_deref());
+    let window = match query_value(&pairs, "window") {
+        Some(Some(value)) if !value.is_empty() => LeaderboardWindow::parse(&value)
+            .ok_or(ApiError::Invalid("window 只能是 all / 7d / 30d"))?,
+        _ => LeaderboardWindow::All,
+    };
+    let page = page_from_pairs(&pairs)?;
     communities::ensure_exists(&state.pool, &id).await?;
-    let limit = query.limit(Some(20))?.unwrap_or(20);
-    let rows = crate::works::ranking_works(&state.pool, &id, limit).await?;
+    let limit = page.limit(Some(20))?.unwrap_or(20);
+    let rows = crate::works::ranking_works(&state.pool, &id, window.cutoff(), limit).await?;
     let items = rows
         .into_iter()
         .enumerate()

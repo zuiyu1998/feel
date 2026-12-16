@@ -4,7 +4,7 @@ Feel 社区服务端（Rust）。接口以 [docs/feel-contracts](docs/feel-contr
 
 ## 当前进度
 
-M1–M6 + P0/P1 + v2 至 v5.4 已完成：契约 v5.4 的 64 个路径 / 77 个操作全部实现（含社区维度迭代 1–5、问答、密码认证、RBAC 权限、文章上传与导入封面）。
+M1–M6 + P0/P1 + v2 至 v5.5 已完成：契约 v5.5 的 64 个路径 / 77 个操作全部实现（含社区维度迭代 1–6、问答、密码认证、RBAC 权限、文章上传与导入封面）。
 
 | 端点 | 说明 |
 | --- | --- |
@@ -23,8 +23,8 @@ M1–M6 + P0/P1 + v2 至 v5.4 已完成：契约 v5.4 的 64 个路径 / 77 个�
 | `GET /api/v1/communities/{id}` | 社区详情：资料、成员数、已发布内容数、我的角色与是否加入、最新公告摘要 `latestAnnouncement`（v5.0/v5.1） |
 | `PATCH /api/v1/communities/{id}` | 编辑社区资料（owner/admin 或平台 operator；名称唯一冲突 409 `community_name_taken`）（v5.1） |
 | `GET /api/v1/communities/{id}/stats` | 社区统计：成员数、已发布作品数、阅读/去重阅读/收藏/点赞汇总、评论数、7 日新增成员与作品（v5.2） |
-| `GET /api/v1/communities/{id}/leaderboard/members` | 成员贡献排行（公开；`works×10 + 获赞 + 评论`，同分按作品数、用户 id；`?limit=` 默认 20 最多 50；返回 `CommunityMemberRanking[]`）（v5.4） |
-| `GET /api/v1/communities/{id}/leaderboard/works` | 作品热度排行（公开；`去重阅读 + 收藏×5 + 点赞×2 + 评论×3`，同分按发布时间/作品 id；`?limit=` 默认 20 最多 50；返回 `CommunityWorkRanking[]`）（v5.4） |
+| `GET /api/v1/communities/{id}/leaderboard/members` | 成员贡献排行（公开；`works×10 + 获赞 + 评论`，同分按作品数、用户 id；`?window=all|7d|30d&limit=` 默认 20 最多 50；窗口内仅统计窗口发布作品与窗口内评论；返回 `CommunityMemberRanking[]`）（v5.4/v5.5） |
+| `GET /api/v1/communities/{id}/leaderboard/works` | 作品热度排行（公开；`去重阅读 + 收藏×5 + 点赞×2 + 评论×3`，同分按发布时间/作品 id；`?window=all|7d|30d&limit=` 默认 20 最多 50；窗口内仅包含窗口发布作品、分数仍用累计统计；返回 `CommunityWorkRanking[]`）（v5.4/v5.5） |
 | `POST /api/v1/communities/{id}/archive` | 归档社区（owner/admin 或平台 operator；归档后只读，禁止加入/发帖/导入/评论/发布，错误码 `community_archived`）（v5.3） |
 | `POST /api/v1/communities/{id}/unarchive` | 取消归档（owner/admin 或平台 operator）（v5.3） |
 | `GET /api/v1/communities/{id}/members` | 社区成员（`?role=&q=&limit=&cursor=`，最近活跃倒序、keyset 分页）（v5.0） |
@@ -200,11 +200,11 @@ cargo test
 
 未设置 `TEST_DATABASE_URL` 时集成测试打印提示并跳过。
 
-当前：40 个单元测试 + 139 个集成测试（`tests/m1.rs`~`m6.rs`、`publish.rs`、`p1.rs`、`v2.rs`、`v3.rs`、`v4.rs`、`refresh.rs`、`account_delete.rs`、`media.rs`、`rbac.rs`、`qa.rs`、`storage.rs`、`password.rs`、`communities.rs`、`community_v2.rs`、`community_v3.rs`、`community_v4.rs`、`community_v5.rs`），`cargo clippy --all-targets` 无告警。
+当前：40 个单元测试 + 141 个集成测试（`tests/m1.rs`~`m6.rs`、`publish.rs`、`p1.rs`、`v2.rs`、`v3.rs`、`v4.rs`、`refresh.rs`、`account_delete.rs`、`media.rs`、`rbac.rs`、`qa.rs`、`storage.rs`、`password.rs`、`communities.rs`、`community_v2.rs`、`community_v3.rs`、`community_v4.rs`、`community_v5.rs`、`community_v6.rs`），`cargo clippy --all-targets` 无告警。
 
 ## 契约测试（schemathesis）
 
-契约子模块 `docs/feel-contracts` 包含 v5.4.0（commit `0af798c`），直接对仓库里的 `openapi.yaml` 跑：
+契约子模块 `docs/feel-contracts` 包含 v5.5.0（commit `f86ad68`），直接对仓库里的 `openapi.yaml` 跑：
 
 ```sh
 cargo run -- seed
@@ -271,6 +271,7 @@ tests/community_v2.rs # 社区迭代 2（列表/创建/编辑、公告、置顶�
 tests/community_v3.rs # 社区迭代 3（成员移除/转让 owner、封禁禁言、社区统计、动态按社区过滤）
 tests/community_v4.rs # 社区迭代 4（归档、处分列表、举报目标摘要、社区内搜索）
 tests/community_v5.rs # 社区迭代 5（成员/作品排行、社区推荐发现页）
+tests/community_v6.rs # 社区迭代 6（排行榜时间窗口 all/7d/30d）
 Dockerfile         # 多阶段构建（依赖层缓存、非 root、健康检查）
 compose.yaml       # app + postgres 一键部署
 scripts/           # 契约测试入口（sh / ps1）

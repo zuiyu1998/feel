@@ -425,6 +425,7 @@ pub struct WorkRankingRow {
 pub async fn ranking_works(
     pool: &PgPool,
     community_id: &str,
+    cutoff: Option<OffsetDateTime>,
     limit: i64,
 ) -> Result<Vec<WorkRankingRow>, sqlx::Error> {
     sqlx::query_as::<_, WorkRankingRow>(
@@ -442,10 +443,12 @@ pub async fn ranking_works(
          LEFT JOIN work_answers a ON a.work_id = w.id \
          LEFT JOIN article_stats s ON s.article_id = w.id \
          WHERE w.community_id = $1 AND w.status = 'published' AND w.deleted_at IS NULL \
+           AND ($2::timestamptz IS NULL OR w.published_at >= $2) \
          ORDER BY score DESC, w.published_at DESC, w.id DESC \
-         LIMIT $2",
+         LIMIT $3",
     )
     .bind(community_id)
+    .bind(cutoff)
     .bind(limit)
     .fetch_all(pool)
     .await

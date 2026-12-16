@@ -1897,6 +1897,32 @@ pub async fn discover_communities(
     .await
 }
 
+/// 排行榜时间窗口（契约 v5.5）：all / 7d / 30d。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum LeaderboardWindow {
+    All,
+    Days(i32),
+}
+
+impl LeaderboardWindow {
+    pub fn parse(value: &str) -> Option<Self> {
+        match value {
+            "all" => Some(Self::All),
+            "7d" => Some(Self::Days(7)),
+            "30d" => Some(Self::Days(30)),
+            _ => None,
+        }
+    }
+
+    /// 窗口起点（None = 不限制）：按服务端当前 UTC 时间向前 N 天。
+    pub fn cutoff(self) -> Option<OffsetDateTime> {
+        match self {
+            Self::All => None,
+            Self::Days(days) => Some(OffsetDateTime::now_utc() - Duration::days(i64::from(days))),
+        }
+    }
+}
+
 /// 成员贡献排行行。
 #[derive(Debug, Clone, FromRow)]
 pub struct MemberRankingRow {
@@ -1917,6 +1943,7 @@ pub struct MemberRankingRow {
 pub async fn member_leaderboard(
     pool: &PgPool,
     community_id: &str,
+    cutoff: Option<OffsetDateTime>,
     limit: i64,
 ) -> Result<Vec<MemberRankingRow>, sqlx::Error> {
     sqlx::query_as::<_, MemberRankingRow>(
@@ -1924,14 +1951,17 @@ pub async fn member_leaderboard(
              SELECT m.community_id, m.user_id, \
                     (SELECT count(*) FROM works w \
                      WHERE w.author_id = m.user_id AND w.community_id = m.community_id \
-                       AND w.status = 'published' AND w.deleted_at IS NULL) AS work_count, \
+                       AND w.status = 'published' AND w.deleted_at IS NULL \
+                       AND ($3::timestamptz IS NULL OR w.published_at >= $3)) AS work_count, \
                     COALESCE((SELECT sum(s.likes) FROM works w \
                               JOIN article_stats s ON s.article_id = w.id \
                               WHERE w.author_id = m.user_id AND w.community_id = m.community_id \
-                                AND w.status = 'published' AND w.deleted_at IS NULL), 0)::bigint AS likes_received, \
+                                AND w.status = 'published' AND w.deleted_at IS NULL \
+                                AND ($3::timestamptz IS NULL OR w.published_at >= $3)), 0)::bigint AS likes_received, \
                     (SELECT count(*) FROM comments c JOIN works w ON w.id = c.work_id \
                      WHERE c.author_id = m.user_id AND w.community_id = m.community_id \
-                       AND w.status = 'published' AND w.deleted_at IS NULL) AS comment_count \
+                       AND w.status = 'published' AND w.deleted_at IS NULL \
+                       AND ($3::timestamptz IS NULL OR c.created_at >= $3)) AS comment_count \
              FROM community_members m \
              WHERE m.community_id = $1 \
          ) \
@@ -1953,6 +1983,7 @@ pub async fn member_leaderboard(
     )
     .bind(community_id)
     .bind(limit)
+    .bind(cutoff)
     .fetch_all(pool)
     .await
 }
