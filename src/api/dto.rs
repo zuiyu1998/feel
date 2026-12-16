@@ -369,6 +369,38 @@ pub struct CommunityStats {
     pub new_works_7d: i64,
 }
 
+/// `#/components/schemas/CommunityRecommendation`（契约 v5.4）
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CommunityRecommendation {
+    pub community: Community,
+    pub score: i64,
+    pub recent_members_7d: i64,
+    pub recent_works_7d: i64,
+}
+
+/// `#/components/schemas/CommunityMemberRanking`（契约 v5.4）
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CommunityMemberRanking {
+    pub rank: i64,
+    pub member: CommunityMember,
+    pub score: i64,
+    pub work_count: i64,
+    pub likes_received: i64,
+    pub comment_count: i64,
+}
+
+/// `#/components/schemas/CommunityWorkRanking`（契约 v5.4）
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CommunityWorkRanking {
+    pub rank: i64,
+    pub work: WorkSummary,
+    pub score: i64,
+    pub comment_count: i64,
+}
+
 /// `PUT /communities/{id}/owner` 请求体（契约 v5.2）
 #[derive(Debug, Deserialize)]
 #[serde(rename_all = "camelCase")]

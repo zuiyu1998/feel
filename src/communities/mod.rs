@@ -1839,3 +1839,120 @@ pub async fn sanction_cursor_time(
     .fetch_optional(pool)
     .await
 }
+
+/// 社区发现页行：社区 + 推荐热度分。
+#[derive(Debug, Clone, FromRow)]
+pub struct DiscoveryRow {
+    pub id: String,
+    pub name: String,
+    pub description: String,
+    pub avatar_color: String,
+    pub rules: String,
+    pub status: CommunityStatus,
+    pub created_at: OffsetDateTime,
+    pub member_count: i64,
+    pub work_count: i64,
+    pub my_role: Option<CommunityRole>,
+    pub recent_members_7d: i64,
+    pub recent_works_7d: i64,
+    pub score: i64,
+}
+
+/// 社区发现/推荐：仅 active 社区，按热度分排序。
+/// `score = member_count*2 + work_count*3 + recent_members_7d*5 + recent_works_7d*4`。
+pub async fn discover_communities(
+    pool: &PgPool,
+    viewer: Option<&str>,
+    limit: i64,
+) -> Result<Vec<DiscoveryRow>, sqlx::Error> {
+    sqlx::query_as::<_, DiscoveryRow>(
+        "WITH stats AS ( \
+             SELECT c.id, c.name, c.description, c.avatar_color, c.rules, c.status, c.created_at, \
+                    (SELECT count(*) FROM community_members cm JOIN users u ON u.id = cm.user_id \
+                     WHERE cm.community_id = c.id AND u.deleted_at IS NULL) AS member_count, \
+                    (SELECT count(*) FROM works w \
+                     WHERE w.community_id = c.id AND w.status = 'published' AND w.deleted_at IS NULL) AS work_count, \
+                    (SELECT count(*) FROM community_members cm JOIN users u ON u.id = cm.user_id \
+                     WHERE cm.community_id = c.id AND u.deleted_at IS NULL \
+                       AND cm.joined_at >= now() - interval '7 days') AS recent_members_7d, \
+                    (SELECT count(*) FROM works w \
+                     WHERE w.community_id = c.id AND w.status = 'published' AND w.deleted_at IS NULL \
+                       AND w.published_at >= now() - interval '7 days') AS recent_works_7d \
+             FROM communities c WHERE c.status = 'active' \
+         ) \
+         SELECT s.id, s.name, s.description, s.avatar_color, s.rules, s.status, s.created_at, \
+                s.member_count, s.work_count, \
+                (SELECT cm.role FROM community_members cm \
+                 WHERE cm.community_id = s.id AND cm.user_id = $1::text) AS my_role, \
+                s.recent_members_7d, s.recent_works_7d, \
+                (s.member_count * 2 + s.work_count * 3 \
+                 + s.recent_members_7d * 5 + s.recent_works_7d * 4)::bigint AS score \
+         FROM stats s \
+         ORDER BY score DESC, s.id ASC \
+         LIMIT $2",
+    )
+    .bind(viewer)
+    .bind(limit)
+    .fetch_all(pool)
+    .await
+}
+
+/// 成员贡献排行行。
+#[derive(Debug, Clone, FromRow)]
+pub struct MemberRankingRow {
+    #[sqlx(flatten)]
+    pub user: UserRow,
+    pub badge_count: i64,
+    pub member_role: CommunityRole,
+    pub joined_at: OffsetDateTime,
+    pub work_count: i64,
+    pub likes_received: i64,
+    pub member_comment_count: i64,
+    pub score: i64,
+}
+
+/// 社区成员贡献排行：仅未注销成员；
+/// `score = work_count*10 + likes_received + comment_count`；
+/// 同分按作品数倒序、用户 id 升序。
+pub async fn member_leaderboard(
+    pool: &PgPool,
+    community_id: &str,
+    limit: i64,
+) -> Result<Vec<MemberRankingRow>, sqlx::Error> {
+    sqlx::query_as::<_, MemberRankingRow>(
+        "WITH member_stats AS ( \
+             SELECT m.community_id, m.user_id, \
+                    (SELECT count(*) FROM works w \
+                     WHERE w.author_id = m.user_id AND w.community_id = m.community_id \
+                       AND w.status = 'published' AND w.deleted_at IS NULL) AS work_count, \
+                    COALESCE((SELECT sum(s.likes) FROM works w \
+                              JOIN article_stats s ON s.article_id = w.id \
+                              WHERE w.author_id = m.user_id AND w.community_id = m.community_id \
+                                AND w.status = 'published' AND w.deleted_at IS NULL), 0)::bigint AS likes_received, \
+                    (SELECT count(*) FROM comments c JOIN works w ON w.id = c.work_id \
+                     WHERE c.author_id = m.user_id AND w.community_id = m.community_id \
+                       AND w.status = 'published' AND w.deleted_at IS NULL) AS comment_count \
+             FROM community_members m \
+             WHERE m.community_id = $1 \
+         ) \
+         SELECT u.id, u.nickname, u.initial, u.avatar_color, u.community_id, \
+                u.last_active_at, u.comment_count, u.replies_received, \
+                u.nickname_changed_at, u.role, u.deleted_at, \
+                (SELECT count(*) FROM grants g WHERE g.user_id = u.id) AS badge_count, \
+                m.role AS member_role, m.joined_at, \
+                ms.work_count::bigint AS work_count, \
+                ms.likes_received, \
+                ms.comment_count::bigint AS member_comment_count, \
+                (ms.work_count * 10 + ms.likes_received + ms.comment_count)::bigint AS score \
+         FROM member_stats ms \
+         JOIN community_members m ON m.community_id = ms.community_id AND m.user_id = ms.user_id \
+         JOIN users u ON u.id = ms.user_id \
+         WHERE u.deleted_at IS NULL \
+         ORDER BY score DESC, work_count DESC, u.id ASC \
+         LIMIT $2",
+    )
+    .bind(community_id)
+    .bind(limit)
+    .fetch_all(pool)
+    .await
+}

@@ -93,6 +93,18 @@ pub fn router(state: AppState) -> Router {
             "/communities/{id}",
             get(communities_handler::get_community).patch(communities_handler::update_community),
         )
+        .route(
+            "/discover/communities",
+            get(communities_handler::discover_communities),
+        )
+        .route(
+            "/communities/{id}/leaderboard/members",
+            get(communities_handler::member_leaderboard),
+        )
+        .route(
+            "/communities/{id}/leaderboard/works",
+            get(communities_handler::work_leaderboard),
+        )
         .route("/communities/{id}/stats", get(communities_handler::stats))
         .route(
             "/communities/{id}/archive",

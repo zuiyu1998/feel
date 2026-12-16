@@ -7,9 +7,10 @@ use axum::http::StatusCode;
 use crate::api::cursor::{PageQuery, page_from_pairs, parse_query, query_value};
 use crate::api::dto::{
     Announcement, BanMemberRequest, ChangeCommunityRoleRequest, Community, CommunityMember,
-    CommunityMembership, CommunityPin, CommunitySanction, CommunityStats,
-    CreateAnnouncementRequest, CreateCommunityRequest, CreatePinRequest, MuteMemberRequest,
-    MyCommunity, TransferOwnerRequest, UpdateAnnouncementRequest, UpdateCommunityRequest,
+    CommunityMemberRanking, CommunityMembership, CommunityPin, CommunityRecommendation,
+    CommunitySanction, CommunityStats, CommunityWorkRanking, CreateAnnouncementRequest,
+    CreateCommunityRequest, CreatePinRequest, MuteMemberRequest, MyCommunity, TransferOwnerRequest,
+    UpdateAnnouncementRequest, UpdateCommunityRequest,
 };
 use crate::api::{ApiJson, AppState, PathId};
 use crate::auth::{AuthUser, MaybeUser};
@@ -535,4 +536,96 @@ pub async fn list_bans(
     Ok(Json(
         rows.into_iter().map(CommunitySanction::from).collect(),
     ))
+}
+
+/// `GET /discover/communities?limit=`：社区发现/推荐页（公开）。
+pub async fn discover_communities(
+    State(state): State<AppState>,
+    MaybeUser(user): MaybeUser,
+    query: PageQuery,
+) -> Result<Json<Vec<CommunityRecommendation>>, ApiError> {
+    let limit = query.limit(Some(10))?.unwrap_or(10);
+    let viewer = user.as_ref().map(|user| user.id.as_str());
+    let rows = communities::discover_communities(&state.pool, viewer, limit).await?;
+    let items = rows
+        .into_iter()
+        .map(|row| {
+            let my_role = row.my_role;
+            CommunityRecommendation {
+                community: Community {
+                    id: row.id,
+                    name: row.name,
+                    description: row.description,
+                    avatar_color: row.avatar_color,
+                    rules: row.rules,
+                    status: row.status,
+                    member_count: row.member_count,
+                    work_count: row.work_count,
+                    created_at: row.created_at,
+                    joined: my_role.is_some(),
+                    my_role,
+                    latest_announcement: None,
+                },
+                score: row.score,
+                recent_members_7d: row.recent_members_7d,
+                recent_works_7d: row.recent_works_7d,
+            }
+        })
+        .collect();
+    Ok(Json(items))
+}
+
+/// `GET /communities/{id}/leaderboard/members?limit=`：成员贡献排行（公开）。
+pub async fn member_leaderboard(
+    State(state): State<AppState>,
+    PathId(id): PathId,
+    query: PageQuery,
+) -> Result<Json<Vec<CommunityMemberRanking>>, ApiError> {
+    communities::ensure_exists(&state.pool, &id).await?;
+    let limit = query.limit(Some(20))?.unwrap_or(20);
+    let rows = communities::member_leaderboard(&state.pool, &id, limit).await?;
+    let items = rows
+        .into_iter()
+        .enumerate()
+        .map(|(index, row)| {
+            let last_active_at = row.user.last_active_at;
+            CommunityMemberRanking {
+                rank: index as i64 + 1,
+                member: CommunityMember {
+                    user: row.user.into(),
+                    badge_count: row.badge_count,
+                    last_active_at,
+                    role: row.member_role,
+                    joined_at: row.joined_at,
+                },
+                score: row.score,
+                work_count: row.work_count,
+                likes_received: row.likes_received,
+                comment_count: row.member_comment_count,
+            }
+        })
+        .collect();
+    Ok(Json(items))
+}
+
+/// `GET /communities/{id}/leaderboard/works?limit=`：作品热度排行（公开）。
+pub async fn work_leaderboard(
+    State(state): State<AppState>,
+    PathId(id): PathId,
+    query: PageQuery,
+) -> Result<Json<Vec<CommunityWorkRanking>>, ApiError> {
+    communities::ensure_exists(&state.pool, &id).await?;
+    let limit = query.limit(Some(20))?.unwrap_or(20);
+    let rows = crate::works::ranking_works(&state.pool, &id, limit).await?;
+    let items = rows
+        .into_iter()
+        .enumerate()
+        .map(|(index, row)| CommunityWorkRanking {
+            rank: index as i64 + 1,
+            work: row.work.into(),
+            score: row.score,
+            comment_count: row.comment_count,
+        })
+        .collect();
+    Ok(Json(items))
 }

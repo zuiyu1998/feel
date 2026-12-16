@@ -412,6 +412,45 @@ pub async fn pinned_works(
     .await
 }
 
+/// 社区作品排行行：作品 + 统计 + 评论数 + 热度分。
+#[derive(Debug, Clone, FromRow)]
+pub struct WorkRankingRow {
+    #[sqlx(flatten)]
+    pub work: WorkWithStats,
+    pub comment_count: i64,
+    pub score: i64,
+}
+
+/// 社区作品热度排行：`score = unique_views + saved_by*5 + likes*2 + comment_count*3`。
+pub async fn ranking_works(
+    pool: &PgPool,
+    community_id: &str,
+    limit: i64,
+) -> Result<Vec<WorkRankingRow>, sqlx::Error> {
+    sqlx::query_as::<_, WorkRankingRow>(
+        "SELECT w.*, v.duration_seconds, a.question_id, \
+                COALESCE(s.views, 0) AS views, \
+                COALESCE(s.unique_views, 0) AS unique_views, \
+                COALESCE(s.saved_by, 0) AS saved_by, \
+                COALESCE(s.likes, 0) AS likes, \
+                (SELECT count(*) FROM comments c WHERE c.work_id = w.id)::bigint AS comment_count, \
+                (COALESCE(s.unique_views, 0) + COALESCE(s.saved_by, 0) * 5 \
+                 + COALESCE(s.likes, 0) * 2 \
+                 + (SELECT count(*) FROM comments c WHERE c.work_id = w.id) * 3)::bigint AS score \
+         FROM works w \
+         LEFT JOIN work_videos v ON v.work_id = w.id \
+         LEFT JOIN work_answers a ON a.work_id = w.id \
+         LEFT JOIN article_stats s ON s.article_id = w.id \
+         WHERE w.community_id = $1 AND w.status = 'published' AND w.deleted_at IS NULL \
+         ORDER BY score DESC, w.published_at DESC, w.id DESC \
+         LIMIT $2",
+    )
+    .bind(community_id)
+    .bind(limit)
+    .fetch_all(pool)
+    .await
+}
+
 /// `GET /me/works` 的 status 过滤。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum MyWorksStatus {

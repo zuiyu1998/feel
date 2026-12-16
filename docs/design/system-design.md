@@ -443,11 +443,14 @@ HTTP 方法 / 路径 → 模块 → 权限（guest 可读 / member 才能写）�
 | `PATCH /me` | users | member | 昵称 2–20、唯一、30 天；`avatarColor` 白名单 → `200 User` |
 | `GET /me/works` | works | member | `WorkSummary[]`，支持 `status` 与 keyset 分页（v2/v1.3） |
 | `GET /me/badges` | badges | member | `influence DESC LIMIT 20` |
+| `GET /discover/communities` | communities | guest | 社区发现/推荐页：活跃社区按热度分 `成员×2 + 作品×3 + 7 日新增成员×5 + 7 日新增作品×4` 排序，`?limit=` 默认 10 最多 50；返回 `CommunityRecommendation[]`（v5.4） |
 | `GET /communities` | communities | guest | 公开活跃社区列表：创建时间倒序，`?q=` 名称搜索 + keyset 分页（v5.1） |
 | `POST /communities` | communities | member | 创建社区（创建者 owner 并加入）；重名 409、创建数超 `MAX_COMMUNITIES_PER_USER` 409（v5.1） |
 | `GET /communities/{id}` | communities | guest | 社区详情：资料 + 成员数 + 已发布内容数 + `joined`/`myRole` + `latestAnnouncement`（v5.0/v5.1） |
 | `PATCH /communities/{id}` | communities | owner/admin/operator | 编辑名称/简介/头像色/规则；重名 409 `community_name_taken`（v5.1） |
 | `GET /communities/{id}/stats` | communities | guest | 社区统计：成员/作品/阅读/收藏/点赞/评论/7 日新增（v5.2） |
+| `GET /communities/{id}/leaderboard/members` | communities | guest | 成员贡献排行：`works×10 + 获赞 + 评论`，同分按作品数、用户 id；默认 20 最多 50；`CommunityMemberRanking[]`（v5.4） |
+| `GET /communities/{id}/leaderboard/works` | communities | guest | 作品热度排行：`去重阅读 + 收藏×5 + 点赞×2 + 评论×3`，同分按发布时间倒序、作品 id；默认 20 最多 50；`CommunityWorkRanking[]`（v5.4） |
 | `POST /communities/{id}/archive` | communities | owner/admin/operator | 归档社区（status=archived），归档后只读（v5.3） |
 | `POST /communities/{id}/unarchive` | communities | owner/admin/operator | 取消归档（status=active）（v5.3） |
 | `GET /communities/{id}/members` | communities | guest | `last_active_at DESC, id DESC`，`role` 筛选、`q` 昵称搜索、keyset 分页（v5.0） |
@@ -773,6 +776,21 @@ PATCH /me { nickname, avatarColor }
   与 `kind`、`feed=latest|pinned|featured`、`limit`、`cursor` 可组合；旧别名 `/community/works` 不接受 `q`（或忽略）。
 - 新增测试 `tests/community_v4.rs`。
 
+### 5.20 社区排行与发现页（契约 v5.4）
+
+- 无新增迁移；均为公开只读接口：
+  - `GET /discover/communities?limit=`：仅 active 社区；每个社区计算 `member_count`（未注销成员）、`work_count`（已发布未删除作品）、
+    `recent_members_7d`、`recent_works_7d` 与 `score = member_count*2 + work_count*3 + recent_members_7d*5 + recent_works_7d*4`；
+    按 `score DESC, id ASC` 排序；`limit` 默认 10、范围 1–50（超限 400）；按当前查看者（`MaybeUser`）填充嵌套 `community.joined/myRole`；
+  - `GET /communities/{id}/leaderboard/members?limit=`：仅当前未注销社区成员；每人统计本社区已发布未删除作品的
+    `workCount`、获赞总数 `likesReceived`、在社区作品下发表评论数 `commentCount`，`score = workCount*10 + likesReceived + commentCount`；
+    按 `score DESC, workCount DESC, user_id ASC` 排序；`rank` 从 1 递增；返回 `CommunityMemberRanking[]`（嵌套完整 `CommunityMember`）；
+  - `GET /communities/{id}/leaderboard/works?limit=`：本社区已发布未删除作品；`commentCount` 为作品评论数，
+    `score = unique_views + saved_by*5 + likes*2 + commentCount*3`；按 `score DESC, published_at DESC, id DESC` 排序；返回 `CommunityWorkRanking[]`（嵌套 `WorkSummary`，含统计）。
+  - 排行/发现接口 `limit` 默认分别为 20/20/10，超过 50 或 <1 返回 400；未知社区 404；草稿、已删除作品/已注销用户不参与统计。
+- 已知口径：排行榜为实时查询（无缓存/快照）；成员榜只统计本社区范围内的作品与评论；作品榜评论数包含该作品下所有评论（含回复）。
+- 新增测试 `tests/community_v5.rs`。
+
 ### 5.13 文章上传（契约 v4.3）
 
 **媒体（图片）**：`POST /media` 接收 multipart `file`，按**文件头**识别 png / jpeg / webp / gif
@@ -958,6 +976,7 @@ UV 的「天」按 `UV_DAY_TZ` 归日（默认 UTC，例如 `+08:00`），与 T+
 - **v5.1.0**（契约子模块 `0cc4038`）：社区迭代 2（迁移 `0011`）——社区列表/创建/编辑（名称唯一、创建上限配置 `MAX_COMMUNITIES_PER_USER`）、公告 CRUD 与社区详情 `latestAnnouncement`、置顶/精选（每社区置顶最多 3 篇）与作品列表 `feed=latest|pinned|featured`、举报归属社区（`Report.communityId`）及社区 owner/admin/moderator 的举报审核范围；新增错误码 `community_name_taken`、`community_limit_reached`、`pin_limit_reached`；新增测试 `tests/community_v2.rs`。
 - **v5.2.0**（契约子模块 `058b4b6`）：社区迭代 3（迁移 `0012`）——移除成员（`DELETE /communities/{id}/members/{userId}`）、转让 owner（`PUT /communities/{id}/owner`）、禁言/解禁言、封禁/解封（`community_bans`，新增错误码 `community_banned`/`community_muted`，发帖/导入/评论限制）、社区统计（`GET /communities/{id}/stats`）、动态按社区过滤（`/activity?communityId=`）；新增 schema `CommunitySanction`、`CommunityStats`；新增测试 `tests/community_v3.rs`。
 - **v5.3.0**（契约子模块 `dfedf69`）：社区迭代 4（无新迁移）——社区归档/取消归档（归档只读，错误码 `community_archived`）、`GET /communities/{id}/bans` 处分列表、举报响应增加 `target` 目标摘要（`ReportTarget`，覆盖创建/列表/处理）、社区作品列表 `?q=` 社区内搜索；新增测试 `tests/community_v4.rs`。
+- **v5.4.0**（契约子模块 `0af798c`）：社区迭代 5（无新迁移）——成员贡献排行（`GET /communities/{id}/leaderboard/members`）、作品热度排行（`GET /communities/{id}/leaderboard/works`）、社区推荐发现页（`GET /discover/communities`）；新增 schema `CommunityRecommendation`、`CommunityMemberRanking`、`CommunityWorkRanking`；新增测试 `tests/community_v5.rs`。
 
 ## 12. 契约缺口与待决问题
 
