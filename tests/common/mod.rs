@@ -49,6 +49,7 @@ pub async fn setup(with_seed: bool) -> Option<(PgPool, Router)> {
         database_url: url,
         bind_addr: "127.0.0.1:0".parse().unwrap(),
         enable_dev_api: true,
+        sms_mock_code: "123456".to_owned(),
         token_ttl_days: 30,
         enable_scheduler: false,
         badge_dispatch_at: (3, 0),

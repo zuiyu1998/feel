@@ -73,6 +73,23 @@ pub struct LoginRequest {
     pub password: String,
 }
 
+/// `PATCH /me/password` 请求体（契约 v4.9）。
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ChangePasswordRequest {
+    pub current_password: String,
+    pub new_password: String,
+}
+
+/// `POST /auth/password/reset` 请求体（契约 v4.9）。
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ResetPasswordRequest {
+    pub phone: String,
+    pub code: String,
+    pub new_password: String,
+}
+
 /// `#/components/schemas/Media`（契约 v4.3）
 #[derive(Debug, Serialize)]
 #[serde(rename_all = "camelCase")]

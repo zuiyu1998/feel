@@ -319,6 +319,33 @@ pub async fn password_hash_for(
         .map(Option::flatten)
 }
 
+/// 更新密码哈希并撤销会话（契约 v4.9）。
+///
+/// `keep_token_hash` 为 `Some` 时保留该 token（修改密码时保留当前会话）；
+/// `None` 时撤销全部会话（重置密码）。
+pub async fn update_password(
+    pool: &PgPool,
+    user_id: &str,
+    password_hash: &str,
+    keep_token_hash: Option<&[u8]>,
+) -> Result<(), sqlx::Error> {
+    let mut tx = pool.begin().await?;
+    sqlx::query("UPDATE users SET password_hash = $2 WHERE id = $1")
+        .bind(user_id)
+        .bind(password_hash)
+        .execute(&mut *tx)
+        .await?;
+    sqlx::query(
+        "DELETE FROM session_tokens \
+         WHERE user_id = $1 AND ($2::bytea IS NULL OR token_hash <> $2)",
+    )
+    .bind(user_id)
+    .bind(keep_token_hash)
+    .execute(&mut *tx)
+    .await?;
+    tx.commit().await
+}
+
 /// 注册新用户（契约 v4.4 / v4.8）：手机号 + 昵称唯一，保存密码哈希，成功后由调用方签发 token。
 pub async fn register(
     pool: &PgPool,

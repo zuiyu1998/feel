@@ -364,6 +364,8 @@ HTTP 方法 / 路径 → 模块 → 权限（guest 可读 / member 才能写）�
 | `GET /session` | auth | guest | `signedIn` + 用户；无 token 返回 `{signedIn:false,user:null}` |
 | `POST /auth/register` | auth | guest | 手机号 + 昵称 + 密码（8–64 字）注册，成功后自动登录；`409 phone_exists` / `409 nickname_taken`；密码哈希存 `users.password_hash`（v4.8） |
 | `POST /auth/login` | auth | guest | 已注册手机号 + 密码；错误密码 `401 invalid_credentials`，未注册 `404 account_not_found`；响应带 `token`（G-14） |
+| `POST /auth/password/reset` | auth | guest | 重置密码：手机号 + 验证码 + 新密码，撤销全部会话；验证码错 `401 invalid_code`、未注册 `404 account_not_found`（v4.9） |
+| `PATCH /me/password` | auth | member | 修改密码：校验当前密码 + 新密码 8–64 字，保留当前 token 并撤销其他会话（v4.9） |
 | `POST /auth/logout` | auth | member | 删除/失效当前 token → `204` |
 | `POST /auth/refresh` | auth | member | 轮换 token：旧 token 立即失效，返回新 `Session`（v4.1） |
 | `GET /me` | users | member | 资料 + `preview` + `wall` + `stats`（A-02） |
@@ -415,6 +417,8 @@ HTTP 方法 / 路径 → 模块 → 权限（guest 可读 / member 才能写）�
 | `invalid_phone` | 400 | `POST /auth/login` 手机号不匹配 `^1\d{10}$` |
 | `invalid_password` | 400 | `POST /auth/register` 密码不在 8–64 字符内（v4.8） |
 | `invalid_credentials` | 401 | `POST /auth/login` 密码错误或旧账号无 `password_hash`（v4.8） |
+| `invalid_code` | 401 | `POST /auth/password/reset` 验证码错误（v4.9） |
+| `invalid_current_password` | 400 | `PATCH /me/password` 当前密码不正确（v4.9） |
 | `nickname_taken` | 409 | `PATCH /me` 唯一索引冲突 |
 | `nickname_locked` | 409 | `PATCH /me` 距 `nickname_changed_at` < 30 天 |
 | `not_found` | 404 | 作品 / 评论 / 徽章 / 用户不存在（含草稿对他人的 404） |
@@ -439,6 +443,7 @@ HTTP 方法 / 路径 → 模块 → 权限（guest 可读 / member 才能写）�
 4. `POST /auth/logout`：删除当前 token 行 → `204`。
 5. 过期策略：token 30 天有效；`POST /auth/refresh` 轮换（删除旧 token + 签发新 token，有效期从刷新时刻重新计算，并发刷新只有一个成功）。
 6. 写操作前刷新 `users.last_active_at`，保证成员列表按活跃度排序有数据可依。
+7. 修改/重置密码（契约 v4.9）：`PATCH /me/password` 校验当前密码（错误 `400 invalid_current_password`）后重新哈希，成功后保留当前 token、撤销该用户其他会话；`POST /auth/password/reset` 用手机号 + 短信验证码（开发 mock 值 `SMS_MOCK_CODE`，默认 `123456`）重置，验证码错误 `401 invalid_code`、未注册 `404 account_not_found`，成功后撤销全部会话。新密码规则与注册一致（8–64 字）。
 
 ### 5.2 UV 与阅读（D-01）
 
@@ -665,6 +670,7 @@ POST /works/{id}/publish  → draft → published，写 published_at；重复发
 | --- | --- | --- |
 | `DATABASE_URL` | `postgres://feel@localhost/feel` | sqlx 连接串 |
 | `BIND_ADDR` | `0.0.0.0:8080` | 监听地址 |
+| `SMS_MOCK_CODE` | `123456` | 重置密码的 mock 短信验证码（开发/演示用） |
 | `ENABLE_DEV_API` | `true`（开发）/ `false`（生产） | 是否挂载 `/dev/*` |
 | `ENABLE_SCHEDULER` | `true` | 关闭后只跑 HTTP（多副本时仅一个副本开） |
 | `BADGE_DISPATCH_AT` | `03:00` | T+1 派发时刻（UTC） |
@@ -751,6 +757,8 @@ UV 的「天」按 `UV_DAY_TZ` 归日（默认 UTC，例如 `+08:00`），与 T+
 - **v4.7.1**（契约子模块 `e3c79ec`）：`GET /works/{id}/answers` 补 `security: []`；存储按方案 B 重构（迁移 `0008`：`works` 基表 + `work_videos` / `work_answers` 扩展表，复合外键保证扩展行与 `kind` 一致），对外契约不变。
 - **v4.8.0**（契约子模块 `3ec3aa6`）：密码注册与密码登录——`POST /auth/register` 增加 `password`（8–64 字，Argon2id 哈希存 `users.password_hash`，迁移 `0009`）、`POST /auth/login` 改为 `{phone, password}`；错误密码 `401 invalid_credentials`；移除 `SMS_MOCK_CODE`；演示账号密码 `feel-demo-123456`。
 - **v4.8.1**（契约子模块 `bd3138a`）：`PATCH /me` `avatarColor` 声明 8 色枚举；新增 `schemathesis.toml` 关闭契约测试自动注册/登录。
+- **v4.9.0**（契约子模块 `dad7940`）：新增 `PATCH /me/password`（修改密码，保留当前会话）与 `POST /auth/password/reset`（验证码重置，撤销全部会话）；新错误码 `invalid_current_password`（400）与 `invalid_code`（401）。
+- **v4.9.1**（契约子模块 `411b672`）：重置密码验证码错误由 `400 invalid_code` 调整为 `401 invalid_code`（凭证校验失败语义）。
 
 ## 12. 契约缺口与待决问题
 

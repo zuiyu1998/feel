@@ -35,7 +35,9 @@ pub mod dto;
 pub mod rate_limit;
 pub mod ts;
 
-pub use dto::{Health, LoginRequest, RegisterRequest, Session};
+pub use dto::{
+    ChangePasswordRequest, Health, LoginRequest, RegisterRequest, ResetPasswordRequest, Session,
+};
 
 #[derive(Clone)]
 pub struct AppState {
@@ -57,6 +59,7 @@ pub fn router(state: AppState) -> Router {
         .route("/session", get(get_session))
         .route("/auth/register", post(register))
         .route("/auth/login", post(login))
+        .route("/auth/password/reset", post(reset_password))
         .route("/auth/refresh", post(refresh))
         .route("/auth/logout", post(logout))
         .route(
@@ -65,6 +68,7 @@ pub fn router(state: AppState) -> Router {
                 .patch(users_handler::update_me)
                 .delete(users_handler::delete_me),
         )
+        .route("/me/password", patch(change_password))
         .route("/me/badges", get(users_handler::my_badges))
         .route("/badges/{grant_id}", get(badges_handler::get_badge_detail))
         .route("/users/{id}", get(reactions_handler::get_person))
@@ -384,6 +388,47 @@ async fn register(
             permissions,
         }),
     ))
+}
+
+/// `PATCH /me/password`：修改当前账号密码（契约 v4.9）。
+/// 校验当前密码；成功后保留当前 token、撤销其他会话。
+async fn change_password(
+    State(state): State<AppState>,
+    AuthUser(user): AuthUser,
+    headers: HeaderMap,
+    ApiJson(request): ApiJson<ChangePasswordRequest>,
+) -> Result<StatusCode, ApiError> {
+    let stored = users::password_hash_for(&state.pool, &user.id).await?;
+    let current_valid = stored
+        .as_deref()
+        .is_some_and(|hash| auth::password::verify_password(&request.current_password, hash));
+    if !current_valid {
+        return Err(ApiError::InvalidCurrentPassword);
+    }
+
+    let new_hash = auth::password::hash_password(&request.new_password)?;
+    let keep = auth::bearer_from_headers(&headers).map(|token| auth::hash_token(&token));
+    users::update_password(&state.pool, &user.id, &new_hash, keep.as_deref()).await?;
+    Ok(StatusCode::NO_CONTENT)
+}
+
+/// `POST /auth/password/reset`：忘记密码重置（契约 v4.9）。
+/// 校验手机号对应账号与短信验证码；成功后撤销该账号全部会话。
+async fn reset_password(
+    State(state): State<AppState>,
+    ApiJson(request): ApiJson<ResetPasswordRequest>,
+) -> Result<StatusCode, ApiError> {
+    let phone = auth::normalize_phone(&request.phone)?;
+    let user = users::find_by_phone(&state.pool, &phone)
+        .await?
+        .ok_or(ApiError::AccountNotFound)?;
+    if request.code.trim() != state.config.sms_mock_code {
+        return Err(ApiError::InvalidCode);
+    }
+
+    let new_hash = auth::password::hash_password(&request.new_password)?;
+    users::update_password(&state.pool, &user.id, &new_hash, None).await?;
+    Ok(StatusCode::NO_CONTENT)
 }
 
 /// `POST /auth/refresh`：轮换 token（旧 token 立即失效，契约 v4.1）。

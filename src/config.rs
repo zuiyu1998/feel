@@ -8,6 +8,8 @@ pub struct Config {
     pub bind_addr: SocketAddr,
     /// 是否挂载 `/dev/*` 演示接口（M6 才真正使用，这里先占位）。
     pub enable_dev_api: bool,
+    /// 重置密码的 mock 短信验证码（开发/演示用；生产需替换为真实短信服务）。
+    pub sms_mock_code: String,
     /// 会话 token 有效期（天）。
     pub token_ttl_days: i64,
     /// 是否启用进程内定时任务（T+1 徽章派发）。
@@ -65,6 +67,7 @@ impl Config {
             None => false,
         };
 
+        let sms_mock_code = get("SMS_MOCK_CODE").unwrap_or_else(|| "123456".to_owned());
         let token_ttl_days = match get("TOKEN_TTL_DAYS") {
             Some(value) => value.parse().map_err(|_| ConfigError::Invalid {
                 name: "TOKEN_TTL_DAYS",
@@ -138,6 +141,7 @@ impl Config {
             database_url,
             bind_addr,
             enable_dev_api,
+            sms_mock_code,
             token_ttl_days,
             enable_scheduler,
             badge_dispatch_at,
@@ -204,6 +208,7 @@ mod tests {
         let config = cfg(&[("DATABASE_URL", "postgres://localhost/feel")]).unwrap();
         assert_eq!(config.bind_addr.to_string(), "0.0.0.0:8080");
         assert!(!config.enable_dev_api);
+        assert_eq!(config.sms_mock_code, "123456");
         assert_eq!(config.token_ttl_days, 30);
         assert!(config.enable_scheduler);
         assert_eq!(config.badge_dispatch_at, (3, 0));

@@ -17,6 +17,12 @@ pub enum ApiError {
     /// 登录密码错误（契约 v4.8）。
     #[error("invalid_credentials")]
     InvalidCredentials,
+    /// 验证码不正确（重置密码，契约 v4.9）。
+    #[error("invalid_code")]
+    InvalidCode,
+    /// 修改密码时当前密码不正确（契约 v4.9）。
+    #[error("invalid_current_password")]
+    InvalidCurrentPassword,
     #[error("not_found")]
     NotFound,
     #[error("forbidden")]
@@ -110,6 +116,8 @@ impl ApiError {
             ApiError::InvalidPhone => "invalid_phone",
             ApiError::InvalidPassword => "invalid_password",
             ApiError::InvalidCredentials => "invalid_credentials",
+            ApiError::InvalidCode => "invalid_code",
+            ApiError::InvalidCurrentPassword => "invalid_current_password",
             ApiError::NotFound => "not_found",
             ApiError::Forbidden => "forbidden",
             ApiError::InvalidRequest | ApiError::Json(_) | ApiError::Invalid(_) => {
@@ -121,13 +129,15 @@ impl ApiError {
 
     pub fn status(&self) -> StatusCode {
         match self {
-            ApiError::Unauthorized | ApiError::LikeRequiresLogin | ApiError::InvalidCredentials => {
-                StatusCode::UNAUTHORIZED
-            }
+            ApiError::Unauthorized
+            | ApiError::LikeRequiresLogin
+            | ApiError::InvalidCredentials
+            | ApiError::InvalidCode => StatusCode::UNAUTHORIZED,
             ApiError::Forbidden => StatusCode::FORBIDDEN,
             ApiError::NotFound | ApiError::AccountNotFound => StatusCode::NOT_FOUND,
             ApiError::InvalidPhone
             | ApiError::InvalidPassword
+            | ApiError::InvalidCurrentPassword
             | ApiError::InvalidRequest
             | ApiError::CommentEmpty
             | ApiError::CommentTooLong
@@ -156,6 +166,8 @@ impl ApiError {
             ApiError::CommentTooLong => "评论最多 200 字",
             ApiError::InvalidPhone => "手机号格式不正确",
             ApiError::InvalidPassword => "密码需 8–64 个字符",
+            ApiError::InvalidCode => "验证码不正确",
+            ApiError::InvalidCurrentPassword => "当前密码不正确",
             ApiError::InvalidCredentials => "手机号或密码不正确",
             ApiError::NotFound => "资源不存在",
             ApiError::Forbidden => "没有操作权限",

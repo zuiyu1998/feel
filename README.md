@@ -4,7 +4,7 @@ Feel 社区服务端（Rust）。接口以 [docs/feel-contracts](docs/feel-contr
 
 ## 当前进度
 
-M1–M6 + P0/P1 + v2 至 v4.8 已完成：契约 v4.8 的 39 个路径 / 45 个操作全部实现（含问答、RBAC 权限、密码注册/登录、文章上传与导入封面）。
+M1–M6 + P0/P1 + v2 至 v4.9 已完成：契约 v4.9 的 41 个路径 / 47 个操作全部实现（含密码注册/登录/修改/重置、问答、RBAC 权限、文章上传与导入封面）。
 
 | 端点 | 说明 |
 | --- | --- |
@@ -12,6 +12,8 @@ M1–M6 + P0/P1 + v2 至 v4.8 已完成：契约 v4.8 的 39 个路径 / 45 个�
 | `GET /api/v1/session` | 当前会话：`{ signedIn, user }`，游客可读 |
 | `POST /api/v1/auth/register` | 手机号 + 昵称 + 密码（8–64 字）注册，成功即登录；重复 409、弱密码 400 `invalid_password`（v4.8） |
 | `POST /api/v1/auth/login` | 手机号 + 密码登录；密码错误 401 `invalid_credentials`，未注册 404 `account_not_found`（v4.8） |
+| `POST /api/v1/auth/password/reset` | 忘记密码重置（手机号 + 验证码 + 新密码，撤销全部会话）；验证码错误 401 `invalid_code`、未注册 404 `account_not_found`（v4.9） |
+| `PATCH /api/v1/me/password` | 修改密码（当前密码 + 新密码，保留当前会话并撤销其他会话）；当前密码错 400 `invalid_current_password`（v4.9） |
 | `POST /api/v1/auth/logout` | 使当前 Bearer token 失效，返回 204 |
 | `POST /api/v1/auth/refresh` | 轮换 token：旧 token 立即失效，返回新 `Session`（含新 `token`） |
 | `DELETE /api/v1/me` | 注销账号：匿名化资料、失效全部会话、隐藏作品；手机号可重新注册 |
@@ -68,6 +70,7 @@ M1–M6 + P0/P1 + v2 至 v4.8 已完成：契约 v4.8 的 39 个路径 / 45 个�
 | --- | --- | --- | --- |
 | `DATABASE_URL` | ✅ | — | `postgres://user:pass@host:5432/feel` |
 | `BIND_ADDR` | | `0.0.0.0:8080` | 监听地址 |
+| `SMS_MOCK_CODE` | | `123456` | 重置密码的 mock 短信验证码（开发/演示用；生产接真实短信） |
 | `TOKEN_TTL_DAYS` | | `30` | 会话 token 有效期 |
 | `ENABLE_SCHEDULER` | | `true` | 是否启用进程内 T+1 派发任务 |
 | `BADGE_DISPATCH_AT` | | `03:00` | T+1 派发时刻（UTC，`HH:MM`） |
@@ -166,11 +169,11 @@ cargo test
 
 未设置 `TEST_DATABASE_URL` 时集成测试打印提示并跳过。
 
-当前：40 个单元测试 + 116 个集成测试（`tests/m1.rs`~`m6.rs`、`publish.rs`、`p1.rs`、`v2.rs`、`v3.rs`、`v4.rs`、`refresh.rs`、`account_delete.rs`、`media.rs`、`rbac.rs`、`qa.rs`、`storage.rs`、`password.rs`），`cargo clippy --all-targets` 无告警。
+当前：40 个单元测试 + 118 个集成测试（`tests/m1.rs`~`m6.rs`、`publish.rs`、`p1.rs`、`v2.rs`、`v3.rs`、`v4.rs`、`refresh.rs`、`account_delete.rs`、`media.rs`、`rbac.rs`、`qa.rs`、`storage.rs`、`password.rs`），`cargo clippy --all-targets` 无告警。
 
 ## 契约测试（schemathesis）
 
-契约子模块 `docs/feel-contracts` 包含 v4.8.1（commit `bd3138a`），直接对仓库里的 `openapi.yaml` 跑：
+契约子模块 `docs/feel-contracts` 包含 v4.9.1（commit `411b672`），直接对仓库里的 `openapi.yaml` 跑：
 
 ```sh
 cargo run -- seed
