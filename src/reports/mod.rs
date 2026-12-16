@@ -14,6 +14,7 @@ pub mod handler;
 #[derive(Debug, Clone, FromRow)]
 pub struct ReportRow {
     pub id: String,
+    pub community_id: String,
     pub target_type: String,
     pub target_id: String,
     pub reason: String,
@@ -27,6 +28,7 @@ impl From<ReportRow> for Report {
     fn from(row: ReportRow) -> Self {
         Self {
             id: row.id,
+            community_id: row.community_id,
             target_type: row.target_type,
             target_id: row.target_id,
             reason: row.reason,
@@ -47,14 +49,22 @@ pub async fn create_comment_report(
 ) -> Result<Report, ApiError> {
     let reason = validate_reason(reason)?;
     crate::comments::ensure_exists(pool, comment_id).await?;
+    let community_id: Option<String> = sqlx::query_scalar(
+        "SELECT w.community_id FROM comments c JOIN works w ON w.id = c.work_id WHERE c.id = $1",
+    )
+    .bind(comment_id)
+    .fetch_optional(pool)
+    .await?;
+    let community_id = community_id.ok_or(ApiError::NotFound)?;
 
     let id = format!("r_{}", uuid::Uuid::new_v4().simple());
     let result = sqlx::query(
-        "INSERT INTO reports (id, reporter_id, target_type, target_id, reason) \
-         VALUES ($1, $2, 'comment', $3, $4)",
+        "INSERT INTO reports (id, reporter_id, community_id, target_type, target_id, reason) \
+         VALUES ($1, $2, $3, 'comment', $4, $5)",
     )
     .bind(&id)
     .bind(reporter_id)
+    .bind(&community_id)
     .bind(comment_id)
     .bind(&reason)
     .execute(pool)
@@ -78,15 +88,19 @@ pub async fn create_work_report(
     reason: &str,
 ) -> Result<Report, ApiError> {
     let reason = validate_reason(reason)?;
-    crate::works::ensure_exists(pool, work_id).await?;
+    let work = crate::works::find_work(pool, work_id)
+        .await?
+        .ok_or(ApiError::NotFound)?;
+    let community_id = work.community_id;
 
     let id = format!("r_{}", uuid::Uuid::new_v4().simple());
     let result = sqlx::query(
-        "INSERT INTO reports (id, reporter_id, target_type, target_id, reason) \
-         VALUES ($1, $2, 'work', $3, $4)",
+        "INSERT INTO reports (id, reporter_id, community_id, target_type, target_id, reason) \
+         VALUES ($1, $2, $3, 'work', $4, $5)",
     )
     .bind(&id)
     .bind(reporter_id)
+    .bind(&community_id)
     .bind(work_id)
     .bind(&reason)
     .execute(pool)
@@ -106,6 +120,8 @@ pub async fn create_work_report(
 pub async fn list(
     pool: &PgPool,
     status: ReportStatus,
+    community_id: Option<&str>,
+    allowed_communities: Option<&[String]>,
     limit: Option<i64>,
     before: Option<(&OffsetDateTime, &str)>,
 ) -> Result<Vec<ReportRow>, sqlx::Error> {
@@ -116,16 +132,31 @@ pub async fn list(
     sqlx::query_as::<_, ReportRow>(
         "SELECT * FROM reports \
          WHERE status = $1 \
-           AND ($2::timestamptz IS NULL OR (created_at, id) < ($2, $3::text)) \
+           AND ($2::text IS NULL OR community_id = $2) \
+           AND ($3::text[] IS NULL OR community_id = ANY($3)) \
+           AND ($4::timestamptz IS NULL OR (created_at, id) < ($4, $5::text)) \
          ORDER BY created_at DESC, id DESC \
-         LIMIT $4",
+         LIMIT $6",
     )
     .bind(status)
+    .bind(community_id)
+    .bind(allowed_communities.map(|values| values.to_vec()))
     .bind(at)
     .bind(id)
     .bind(limit)
     .fetch_all(pool)
     .await
+}
+
+/// 举报所属社区（用于审核权限校验）；不存在返回 `None`。
+pub async fn report_community(
+    pool: &PgPool,
+    report_id: &str,
+) -> Result<Option<String>, sqlx::Error> {
+    sqlx::query_scalar("SELECT community_id FROM reports WHERE id = $1")
+        .bind(report_id)
+        .fetch_optional(pool)
+        .await
 }
 
 /// 解析举报游标：举报 id → 创建时间。

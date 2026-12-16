@@ -4,14 +4,19 @@ use axum::Json;
 use axum::extract::{Path, RawQuery, State};
 use axum::http::StatusCode;
 
-use crate::api::cursor::{page_from_pairs, parse_query, query_value};
+use crate::api::cursor::{PageQuery, page_from_pairs, parse_query, query_value};
 use crate::api::dto::{
-    ChangeCommunityRoleRequest, Community, CommunityMember, CommunityMembership, MyCommunity,
+    Announcement, ChangeCommunityRoleRequest, Community, CommunityMember, CommunityMembership,
+    CommunityPin, CreateAnnouncementRequest, CreateCommunityRequest, CreatePinRequest, MyCommunity,
+    UpdateAnnouncementRequest, UpdateCommunityRequest,
 };
 use crate::api::{ApiJson, AppState, PathId};
 use crate::auth::{AuthUser, MaybeUser};
-use crate::communities::{self, CommunityRole, MemberFilter};
+use crate::communities::{
+    self, CommunityInput, CommunityPatch, CommunityRole, MemberFilter, PinKind,
+};
 use crate::error::ApiError;
+use crate::users::UserRow;
 
 /// `GET /communities/{id}`：社区详情（公开）。
 pub async fn get_community(
@@ -23,7 +28,11 @@ pub async fn get_community(
     let row = communities::get_community(&state.pool, &id, viewer)
         .await?
         .ok_or(ApiError::NotFound)?;
-    Ok(Json(row.into()))
+    let mut community: Community = row.into();
+    community.latest_announcement = communities::latest_announcement(&state.pool, &id)
+        .await?
+        .map(Into::into);
+    Ok(Json(community))
 }
 
 /// `GET /communities/{id}/members?role=&q=&limit=&cursor=`：社区成员（公开）。
@@ -134,4 +143,229 @@ pub async fn set_member_role(
         communities::set_member_role(&state.pool, &community_id, &actor, &target_user_id, role)
             .await?;
     Ok(Json(row.into()))
+}
+
+async fn ensure_manager(
+    state: &AppState,
+    community_id: &str,
+    actor: &UserRow,
+) -> Result<(), ApiError> {
+    match communities::manager_role(&state.pool, community_id, actor).await? {
+        Some(_) => Ok(()),
+        None => Err(ApiError::Forbidden),
+    }
+}
+
+/// `GET /communities?q=&limit=&cursor=`：社区列表（公开，创建时间倒序）。
+pub async fn list_communities(
+    State(state): State<AppState>,
+    MaybeUser(user): MaybeUser,
+    RawQuery(raw): RawQuery,
+) -> Result<Json<Vec<Community>>, ApiError> {
+    let pairs = parse_query(raw.as_deref());
+    let q = match query_value(&pairs, "q") {
+        Some(Some(value)) => {
+            if value.chars().count() > 50 {
+                return Err(ApiError::Invalid("q 最多 50 个字符"));
+            }
+            if value.chars().any(char::is_control) {
+                None
+            } else {
+                let value = value.trim();
+                if value.is_empty() {
+                    None
+                } else {
+                    Some(value.to_owned())
+                }
+            }
+        }
+        _ => None,
+    };
+    let page = page_from_pairs(&pairs)?;
+    let limit = page
+        .limit(Some(communities::MEMBERS_LIMIT))?
+        .unwrap_or(communities::MEMBERS_LIMIT);
+    let before = match page.cursor_id() {
+        Some(cursor) => match communities::community_cursor_time(&state.pool, cursor).await? {
+            Some(at) => Some((at, cursor.to_owned())),
+            None => return Ok(Json(Vec::new())),
+        },
+        None => None,
+    };
+    let viewer = user.as_ref().map(|user| user.id.as_str());
+    let rows = communities::list_communities(
+        &state.pool,
+        viewer,
+        q.as_deref(),
+        limit,
+        before.as_ref().map(|(at, id)| (*at, id.as_str())),
+    )
+    .await?;
+    Ok(Json(rows.into_iter().map(Community::from).collect()))
+}
+
+/// `POST /communities`：创建社区（创建者为 owner 并自动加入）。
+pub async fn create_community(
+    State(state): State<AppState>,
+    AuthUser(actor): AuthUser,
+    ApiJson(request): ApiJson<CreateCommunityRequest>,
+) -> Result<(StatusCode, Json<Community>), ApiError> {
+    let row = communities::create_community(
+        &state.pool,
+        &actor,
+        CommunityInput {
+            name: &request.name,
+            description: request.description.as_deref(),
+            avatar_color: request.avatar_color.as_deref(),
+            rules: request.rules.as_deref(),
+        },
+        state.config.max_communities_per_user,
+    )
+    .await?;
+    Ok((StatusCode::CREATED, Json(row.into())))
+}
+
+/// `PATCH /communities/{id}`：编辑社区资料（owner/admin 或平台 operator）。
+pub async fn update_community(
+    State(state): State<AppState>,
+    AuthUser(actor): AuthUser,
+    PathId(id): PathId,
+    ApiJson(request): ApiJson<UpdateCommunityRequest>,
+) -> Result<Json<Community>, ApiError> {
+    let row = communities::update_community(
+        &state.pool,
+        &id,
+        &actor,
+        CommunityPatch {
+            name: request.name.as_deref(),
+            description: request.description.as_deref(),
+            avatar_color: request.avatar_color.as_deref(),
+            rules: request.rules.as_deref(),
+        },
+    )
+    .await?;
+    Ok(Json(row.into()))
+}
+
+/// `GET /communities/{id}/announcements`：公告列表（公开，创建时间倒序，keyset 分页）。
+pub async fn list_announcements(
+    State(state): State<AppState>,
+    PathId(id): PathId,
+    query: PageQuery,
+) -> Result<Json<Vec<Announcement>>, ApiError> {
+    communities::ensure_exists(&state.pool, &id).await?;
+    let limit = query.limit(Some(20))?.unwrap_or(20);
+    let before = match query.cursor_id() {
+        Some(cursor) => {
+            match communities::announcement_cursor_time(&state.pool, &id, cursor).await? {
+                Some(at) => Some((at, cursor.to_owned())),
+                None => return Ok(Json(Vec::new())),
+            }
+        }
+        None => None,
+    };
+    let rows = communities::list_announcements(
+        &state.pool,
+        &id,
+        limit,
+        before.as_ref().map(|(at, id)| (*at, id.as_str())),
+    )
+    .await?;
+    Ok(Json(rows.into_iter().map(Announcement::from).collect()))
+}
+
+/// `POST /communities/{id}/announcements`：发布公告（owner/admin 或平台 operator）。
+pub async fn create_announcement(
+    State(state): State<AppState>,
+    AuthUser(actor): AuthUser,
+    PathId(id): PathId,
+    ApiJson(request): ApiJson<CreateAnnouncementRequest>,
+) -> Result<(StatusCode, Json<Announcement>), ApiError> {
+    ensure_manager(&state, &id, &actor).await?;
+    let row = communities::create_announcement(
+        &state.pool,
+        &id,
+        &actor.id,
+        &request.title,
+        request.body.as_deref(),
+        request.pinned.unwrap_or(false),
+    )
+    .await?;
+    Ok((StatusCode::CREATED, Json(row.into())))
+}
+
+/// `PATCH /communities/{id}/announcements/{announcementId}`：编辑公告。
+pub async fn update_announcement(
+    State(state): State<AppState>,
+    AuthUser(actor): AuthUser,
+    Path((community_id, announcement_id)): Path<(String, String)>,
+    ApiJson(request): ApiJson<UpdateAnnouncementRequest>,
+) -> Result<Json<Announcement>, ApiError> {
+    if !crate::api::is_valid_id(&community_id) || !crate::api::is_valid_id(&announcement_id) {
+        return Err(ApiError::Invalid("id 不合法"));
+    }
+    ensure_manager(&state, &community_id, &actor).await?;
+    let row = communities::update_announcement(
+        &state.pool,
+        &community_id,
+        &announcement_id,
+        request.title.as_deref(),
+        request.body.as_deref(),
+        request.pinned,
+    )
+    .await?;
+    Ok(Json(row.into()))
+}
+
+/// `DELETE /communities/{id}/announcements/{announcementId}`：删除公告。
+pub async fn delete_announcement(
+    State(state): State<AppState>,
+    AuthUser(actor): AuthUser,
+    Path((community_id, announcement_id)): Path<(String, String)>,
+) -> Result<StatusCode, ApiError> {
+    if !crate::api::is_valid_id(&community_id) || !crate::api::is_valid_id(&announcement_id) {
+        return Err(ApiError::Invalid("id 不合法"));
+    }
+    ensure_manager(&state, &community_id, &actor).await?;
+    communities::delete_announcement(&state.pool, &community_id, &announcement_id).await?;
+    Ok(StatusCode::NO_CONTENT)
+}
+
+/// `POST /communities/{id}/pins`：置顶或精选本社区已发布作品（幂等）。
+pub async fn add_pin(
+    State(state): State<AppState>,
+    AuthUser(actor): AuthUser,
+    PathId(id): PathId,
+    ApiJson(request): ApiJson<CreatePinRequest>,
+) -> Result<Json<CommunityPin>, ApiError> {
+    ensure_manager(&state, &id, &actor).await?;
+    if !crate::api::is_valid_id(&request.work_id) {
+        return Err(ApiError::Invalid("workId 不合法"));
+    }
+    let kind =
+        PinKind::parse(&request.kind).ok_or(ApiError::Invalid("kind 只能是 pin / feature"))?;
+    let row = communities::add_pin(&state.pool, &id, &actor.id, &request.work_id, kind).await?;
+    Ok(Json(row.into()))
+}
+
+/// `DELETE /communities/{id}/pins/{workId}?kind=`：取消置顶或精选。
+pub async fn remove_pin(
+    State(state): State<AppState>,
+    AuthUser(actor): AuthUser,
+    Path((community_id, work_id)): Path<(String, String)>,
+    RawQuery(raw): RawQuery,
+) -> Result<StatusCode, ApiError> {
+    if !crate::api::is_valid_id(&community_id) || !crate::api::is_valid_id(&work_id) {
+        return Err(ApiError::Invalid("id 不合法"));
+    }
+    ensure_manager(&state, &community_id, &actor).await?;
+    let pairs = parse_query(raw.as_deref());
+    let kind = match query_value(&pairs, "kind") {
+        Some(Some(value)) if !value.is_empty() => {
+            PinKind::parse(&value).ok_or(ApiError::Invalid("kind 只能是 pin / feature"))?
+        }
+        _ => return Err(ApiError::Invalid("kind 必填，只能是 pin / feature")),
+    };
+    communities::remove_pin(&state.pool, &community_id, &work_id, kind).await?;
+    Ok(StatusCode::NO_CONTENT)
 }

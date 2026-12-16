@@ -278,6 +278,7 @@ async fn upload_rejects_too_large_file() {
         rate_limit_per_minute: 0,
         uv_day_offset_minutes: 0,
         operator_phones: Vec::new(),
+        max_communities_per_user: 3,
         media_dir: std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("target"),
         media_max_bytes: 4,
     };
@@ -447,6 +448,7 @@ async fn import_cover_must_be_image_and_within_limit() {
         rate_limit_per_minute: 0,
         uv_day_offset_minutes: 0,
         operator_phones: Vec::new(),
+        max_communities_per_user: 3,
         media_dir: std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("target"),
         media_max_bytes: 4,
     };

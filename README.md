@@ -4,7 +4,7 @@ Feel 社区服务端（Rust）。接口以 [docs/feel-contracts](docs/feel-contr
 
 ## 当前进度
 
-M1–M6 + P0/P1 + v2 至 v5.0 已完成：契约 v5.0 的 48 个路径 / 55 个操作全部实现（含社区维度/多社区、问答、密码认证、RBAC 权限、文章上传与导入封面）。
+M1–M6 + P0/P1 + v2 至 v5.1 已完成：契约 v5.1 的 53 个路径 / 64 个操作全部实现（含社区维度迭代 1/2、问答、密码认证、RBAC 权限、文章上传与导入封面）。
 
 | 端点 | 说明 |
 | --- | --- |
@@ -17,13 +17,22 @@ M1–M6 + P0/P1 + v2 至 v5.0 已完成：契约 v5.0 的 48 个路径 / 55 个�
 | `POST /api/v1/auth/logout` | 使当前 Bearer token 失效，返回 204 |
 | `POST /api/v1/auth/refresh` | 轮换 token：旧 token 立即失效，返回新 `Session`（含新 `token`） |
 | `DELETE /api/v1/me` | 注销账号：匿名化资料、失效全部会话、隐藏作品；手机号可重新注册 |
-| `GET /api/v1/communities/{id}` | 社区详情：资料、成员数、已发布内容数、我的角色与是否加入（v5.0） |
+| `GET /api/v1/communities` | 社区列表（公开活跃社区，创建时间倒序；`?q=&limit=&cursor=` 名称搜索与 keyset 分页）（v5.1） |
+| `POST /api/v1/communities` | 创建社区（创建者为 owner 并自动加入；每用户上限 `MAX_COMMUNITIES_PER_USER`；重名 409 `community_name_taken`、超限 409 `community_limit_reached`）（v5.1） |
+| `GET /api/v1/communities/{id}` | 社区详情：资料、成员数、已发布内容数、我的角色与是否加入、最新公告摘要 `latestAnnouncement`（v5.0/v5.1） |
+| `PATCH /api/v1/communities/{id}` | 编辑社区资料（owner/admin 或平台 operator；名称唯一冲突 409 `community_name_taken`）（v5.1） |
 | `GET /api/v1/communities/{id}/members` | 社区成员（`?role=&q=&limit=&cursor=`，最近活跃倒序、keyset 分页）（v5.0） |
 | `POST /api/v1/communities/{id}/join` | 加入社区（幂等，返回成员关系）（v5.0） |
 | `DELETE /api/v1/communities/{id}/join` | 退出社区（owner 409 `owner_cannot_leave`；退出主社区会切换或 409 `home_community_locked`）（v5.0） |
 | `GET /api/v1/me/communities` | 我加入的社区（含角色与加入时间）（v5.0） |
 | `PATCH /api/v1/communities/{id}/members/{userId}/role` | 设置社区成员角色（owner/admin/平台 operator；不能设 owner、不能改自己）（v5.0） |
-| `GET /api/v1/communities/{id}/works` | 社区已发布作品（WorkSummary，`?kind=&limit=&cursor=`，支持 article/video/question/answer 筛选）（v5.0） |
+| `GET /api/v1/communities/{id}/works` | 社区作品（WorkSummary，`?kind=&limit=&cursor=&feed=latest|pinned|featured`；feed=pinned/featured 按置顶/精选时间倒序）（v5.0/v5.1） |
+| `GET /api/v1/communities/{id}/announcements` | 社区公告列表（创建时间倒序，`?limit&cursor`）（v5.1） |
+| `POST /api/v1/communities/{id}/announcements` | 发布公告（owner/admin 或平台 operator；标题 1–100、正文 ≤2000、`pinned`）（v5.1） |
+| `PATCH /api/v1/communities/{id}/announcements/{announcementId}` | 编辑公告（owner/admin 或平台 operator，支持部分字段）（v5.1） |
+| `DELETE /api/v1/communities/{id}/announcements/{announcementId}` | 删除公告（owner/admin 或平台 operator）（v5.1） |
+| `POST /api/v1/communities/{id}/pins` | 置顶/精选本社区已发布作品（幂等；`kind: pin|feature`，置顶每社区最多 3 篇，超限 409 `pin_limit_reached`）（v5.1） |
+| `DELETE /api/v1/communities/{id}/pins/{workId}?kind=` | 取消置顶/精选（`kind` 必填：pin / feature）（v5.1） |
 | `GET /api/v1/communities/{id}/works/recommended` | 社区推荐（`?limit=` 默认 20 最多 50，热度 = 去重阅读 + 收藏 × 5）（v5.0） |
 | `GET /api/v1/community/members` | 兼容别名（deprecated）：等价主社区成员（最近活跃倒序，排除自己；游客为默认社区 c1） |
 | `GET /api/v1/community/works` | 兼容别名（deprecated）：主社区已发布作品（WorkSummary，不含正文），`?limit&cursor` 分页 |
@@ -37,8 +46,8 @@ M1–M6 + P0/P1 + v2 至 v5.0 已完成：契约 v5.0 的 48 个路径 / 55 个�
 | `POST /api/v1/works/{id}/publish` | 发布草稿；重复发布 409 `already_published` |
 | `POST /api/v1/works/{id}/unpublish` | 下架（published → draft，`publishedAt` 置空） |
 | `DELETE /api/v1/works/{id}` | 软删除自己的作品，之后任何读取都 404 |
-| `GET /api/v1/moderation/reports` | 举报列表（moderator / operator，`?status&limit&cursor`） |
-| `POST /api/v1/moderation/reports/{id}/resolve` | 处理举报：`dismiss` / `delete_comment` / `delete_work` |
+| `GET /api/v1/moderation/reports` | 举报列表（平台 moderator/operator 可看全部；社区 owner/admin/moderator 仅可看其管理的社区；`?status&communityId&limit&cursor`）（v3/v5.1） |
+| `POST /api/v1/moderation/reports/{id}/resolve` | 处理举报：`dismiss` / `delete_comment` / `delete_work`（按社区范围鉴权，v5.1） |
 | `GET /api/v1/moderation/users` | 用户列表（需 `roles:manage`，支持 `?role=&limit=&cursor=`） |
 | `PATCH /api/v1/moderation/users/{id}/role` | 修改用户角色（仅 operator，不能改自己） |
 | `POST /api/v1/works/{id}/views` | 记录阅读：总阅读 +1，UV 同账号同天只计一次 |
@@ -85,6 +94,7 @@ M1–M6 + P0/P1 + v2 至 v5.0 已完成：契约 v5.0 的 48 个路径 / 55 个�
 | `RATE_LIMIT_PER_MINUTE` | | `120` | 每 token/IP 每分钟请求上限；`0` 关闭限流 |
 | `UV_DAY_TZ` | | `UTC` | UV 归日时区（固定偏移，如 `+08:00`） |
 | `OPERATOR_PHONES` | | 空 | 逗号分隔手机号，登录时提升为 `operator`（运营引导） |
+| `MAX_COMMUNITIES_PER_USER` | | `3` | 每个用户最多拥有的社区数（创建社区上限，v5.1） |
 | `MEDIA_DIR` | | `./data/media` | 上传图片存放目录 |
 | `MEDIA_MAX_BYTES` | | `5242880` | 单张图片上限（字节） |
 | `ENABLE_DEV_API` | | `false` | `/dev/*` 演示接口开关（M6 接入） |
@@ -177,11 +187,11 @@ cargo test
 
 未设置 `TEST_DATABASE_URL` 时集成测试打印提示并跳过。
 
-当前：40 个单元测试 + 124 个集成测试（`tests/m1.rs`~`m6.rs`、`publish.rs`、`p1.rs`、`v2.rs`、`v3.rs`、`v4.rs`、`refresh.rs`、`account_delete.rs`、`media.rs`、`rbac.rs`、`qa.rs`、`storage.rs`、`password.rs`、`communities.rs`），`cargo clippy --all-targets` 无告警。
+当前：40 个单元测试 + 128 个集成测试（`tests/m1.rs`~`m6.rs`、`publish.rs`、`p1.rs`、`v2.rs`、`v3.rs`、`v4.rs`、`refresh.rs`、`account_delete.rs`、`media.rs`、`rbac.rs`、`qa.rs`、`storage.rs`、`password.rs`、`communities.rs`、`community_v2.rs`），`cargo clippy --all-targets` 无告警。
 
 ## 契约测试（schemathesis）
 
-契约子模块 `docs/feel-contracts` 包含 v5.0.0（commit `3e57b64`），直接对仓库里的 `openapi.yaml` 跑：
+契约子模块 `docs/feel-contracts` 包含 v5.1.0（commit `0cc4038`），直接对仓库里的 `openapi.yaml` 跑：
 
 ```sh
 cargo run -- seed
@@ -244,6 +254,7 @@ tests/qa.rs        # 问答（question/answer 作品、questionId、回答列表
 tests/storage.rs   # 方案 B 存储约束（扩展表与 kind 一致、时长>0、回答指向问题）
 tests/password.rs  # 密码注册/登录（Argon2id 哈希、密码规则、演示账号）
 tests/communities.rs # 社区维度（详情/成员/加入退出/角色/社区作品与归属、回答同社区）
+tests/community_v2.rs # 社区迭代 2（列表/创建/编辑、公告、置顶精选与 feed、举报按社区审核）
 Dockerfile         # 多阶段构建（依赖层缓存、非 root、健康检查）
 compose.yaml       # app + postgres 一键部署
 scripts/           # 契约测试入口（sh / ps1）

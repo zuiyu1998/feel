@@ -4,7 +4,9 @@ use serde::{Deserialize, Serialize};
 use sqlx::{FromRow, PgPool};
 use time::OffsetDateTime;
 
-use crate::api::dto::{Community, CommunityMember, CommunityMembership, MyCommunity};
+use crate::api::dto::{
+    Announcement, Community, CommunityMember, CommunityMembership, CommunityPin, MyCommunity,
+};
 use crate::error::ApiError;
 use crate::users::{UserRole, UserRow};
 
@@ -85,6 +87,7 @@ impl From<CommunityViewRow> for Community {
             work_count: row.work_count,
             created_at: row.created_at,
             my_role: row.my_role,
+            latest_announcement: None,
         }
     }
 }
@@ -139,6 +142,7 @@ impl From<MyCommunityRow> for MyCommunity {
                 created_at: row.created_at,
                 joined: true,
                 my_role: Some(role),
+                latest_announcement: None,
             },
             role,
             joined_at: row.joined_at,
@@ -491,4 +495,603 @@ pub async fn set_member_role(
         .ok_or(ApiError::NotFound)?;
     tx.commit().await?;
     Ok(member)
+}
+
+pub const MAX_PINS_PER_COMMUNITY: i64 = 3;
+pub const MAX_COMMUNITY_DESCRIPTION_CHARS: usize = 200;
+pub const MAX_COMMUNITY_RULES_CHARS: usize = 1000;
+pub const MAX_ANNOUNCEMENT_TITLE_CHARS: usize = 100;
+pub const MAX_ANNOUNCEMENT_BODY_CHARS: usize = 2_000;
+
+/// 置顶 / 精选类型（契约 v5.1）。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, sqlx::Type)]
+#[serde(rename_all = "lowercase")]
+#[sqlx(type_name = "pin_kind", rename_all = "lowercase")]
+pub enum PinKind {
+    Pin,
+    Feature,
+}
+
+impl PinKind {
+    pub fn parse(value: &str) -> Option<Self> {
+        match value {
+            "pin" => Some(Self::Pin),
+            "feature" => Some(Self::Feature),
+            _ => None,
+        }
+    }
+}
+
+/// 创建社区的资料输入。
+pub struct CommunityInput<'a> {
+    pub name: &'a str,
+    pub description: Option<&'a str>,
+    pub avatar_color: Option<&'a str>,
+    pub rules: Option<&'a str>,
+}
+
+/// 编辑社区资料（`None` 表示保持原值）。
+pub struct CommunityPatch<'a> {
+    pub name: Option<&'a str>,
+    pub description: Option<&'a str>,
+    pub avatar_color: Option<&'a str>,
+    pub rules: Option<&'a str>,
+}
+
+fn validate_community_name(value: &str) -> Result<String, ApiError> {
+    let value = value.trim();
+    let length = value.chars().count();
+    if !(2..=20).contains(&length) {
+        return Err(ApiError::Invalid("社区名称需 2–20 个字符"));
+    }
+    if value.chars().any(char::is_control) {
+        return Err(ApiError::Invalid("社区名称包含非法字符"));
+    }
+    Ok(value.to_owned())
+}
+
+fn validate_community_color(value: &str) -> Result<String, ApiError> {
+    if crate::users::AVATAR_COLORS.contains(&value) {
+        Ok(value.to_owned())
+    } else {
+        Err(ApiError::Invalid("头像颜色不在可选范围内"))
+    }
+}
+
+fn sanitize_text(value: &str, max: usize, message: &'static str) -> Result<String, ApiError> {
+    if value.chars().count() > max {
+        return Err(ApiError::Invalid(message));
+    }
+    let sanitized: String = value
+        .chars()
+        .map(|character| {
+            if character.is_control() && !matches!(character, '\n' | '\r' | '\t') {
+                ' '
+            } else {
+                character
+            }
+        })
+        .collect();
+    Ok(sanitized.trim().to_owned())
+}
+
+fn is_unique_violation(error: &sqlx::Error) -> bool {
+    matches!(error, sqlx::Error::Database(db) if db.is_unique_violation())
+}
+
+/// 社区列表：仅 active 社区，创建时间倒序（keyset 分页），支持名称子串搜索。
+pub async fn list_communities(
+    pool: &PgPool,
+    viewer: Option<&str>,
+    q: Option<&str>,
+    limit: i64,
+    before: Option<(OffsetDateTime, &str)>,
+) -> Result<Vec<CommunityViewRow>, sqlx::Error> {
+    let (before_at, before_id) = match before {
+        Some((at, id)) => (Some(at), Some(id)),
+        None => (None, None),
+    };
+    sqlx::query_as::<_, CommunityViewRow>(
+        "SELECT c.id, c.name, c.description, c.avatar_color, c.rules, c.status, c.created_at, \
+                (SELECT count(*) FROM community_members cm JOIN users u ON u.id = cm.user_id \
+                 WHERE cm.community_id = c.id AND u.deleted_at IS NULL) AS member_count, \
+                (SELECT count(*) FROM works w \
+                 WHERE w.community_id = c.id AND w.status = 'published' AND w.deleted_at IS NULL) AS work_count, \
+                (SELECT cm.role FROM community_members cm \
+                 WHERE cm.community_id = c.id AND cm.user_id = $1::text) AS my_role \
+         FROM communities c \
+         WHERE c.status = 'active' \
+           AND ($2::text IS NULL OR position(lower($2) in lower(c.name)) > 0) \
+           AND ($3::timestamptz IS NULL OR (c.created_at, c.id) < ($3, $4::text)) \
+         ORDER BY c.created_at DESC, c.id DESC \
+         LIMIT $5",
+    )
+    .bind(viewer)
+    .bind(q)
+    .bind(before_at)
+    .bind(before_id)
+    .bind(limit)
+    .fetch_all(pool)
+    .await
+}
+
+/// 社区列表游标解析：社区 id → 创建时间（仅 active）。
+pub async fn community_cursor_time(
+    pool: &PgPool,
+    community_id: &str,
+) -> Result<Option<OffsetDateTime>, sqlx::Error> {
+    sqlx::query_scalar("SELECT created_at FROM communities WHERE id = $1 AND status = 'active'")
+        .bind(community_id)
+        .fetch_optional(pool)
+        .await
+}
+
+/// 社区管理权限：平台 operator 视为 owner 级；否则需本社区 owner/admin。
+/// 返回 `None` 表示无管理权限；社区不存在返回 `NotFound`。
+pub async fn manager_role(
+    pool: &PgPool,
+    community_id: &str,
+    actor: &UserRow,
+) -> Result<Option<CommunityRole>, ApiError> {
+    ensure_exists(pool, community_id).await?;
+    if actor.role == UserRole::Operator {
+        return Ok(Some(CommunityRole::Owner));
+    }
+    let role: Option<CommunityRole> = sqlx::query_scalar(
+        "SELECT role FROM community_members WHERE community_id = $1 AND user_id = $2",
+    )
+    .bind(community_id)
+    .bind(&actor.id)
+    .fetch_optional(pool)
+    .await?;
+    Ok(role.filter(|role| role.can_manage_members()))
+}
+
+/// 以 owner/admin/moderator 身份参与管理的社区列表（举报审核范围，v5.1）。
+pub async fn moderated_communities(
+    pool: &PgPool,
+    user_id: &str,
+) -> Result<Vec<String>, sqlx::Error> {
+    sqlx::query_scalar(
+        "SELECT community_id FROM community_members \
+         WHERE user_id = $1 AND role IN ('owner', 'admin', 'moderator') \
+         ORDER BY community_id",
+    )
+    .bind(user_id)
+    .fetch_all(pool)
+    .await
+}
+
+/// 创建社区：创建者为 owner 并自动加入；校验资料与创建数量上限。
+pub async fn create_community(
+    pool: &PgPool,
+    actor: &UserRow,
+    input: CommunityInput<'_>,
+    max_owned: u32,
+) -> Result<CommunityViewRow, ApiError> {
+    let name = validate_community_name(input.name)?;
+    let description = match input.description {
+        Some(value) => sanitize_text(
+            value,
+            MAX_COMMUNITY_DESCRIPTION_CHARS,
+            "社区简介最多 200 字",
+        )?,
+        None => String::new(),
+    };
+    let avatar_color = match input.avatar_color {
+        Some(value) => validate_community_color(value)?,
+        None => "#FDE68A".to_owned(),
+    };
+    let rules = match input.rules {
+        Some(value) => sanitize_text(value, MAX_COMMUNITY_RULES_CHARS, "社区规则最多 1000 字")?,
+        None => String::new(),
+    };
+
+    let mut tx = pool.begin().await?;
+    let owned: i64 = sqlx::query_scalar(
+        "SELECT count(*) FROM community_members WHERE user_id = $1 AND role = 'owner'",
+    )
+    .bind(&actor.id)
+    .fetch_one(&mut *tx)
+    .await?;
+    if owned >= i64::from(max_owned) {
+        return Err(ApiError::CommunityLimitReached);
+    }
+
+    let id = format!("c_{}", uuid::Uuid::new_v4().simple());
+    let inserted = sqlx::query(
+        "INSERT INTO communities (id, name, description, avatar_color, rules) \
+         VALUES ($1, $2, $3, $4, $5)",
+    )
+    .bind(&id)
+    .bind(&name)
+    .bind(&description)
+    .bind(&avatar_color)
+    .bind(&rules)
+    .execute(&mut *tx)
+    .await;
+    match inserted {
+        Ok(_) => {}
+        Err(error) if is_unique_violation(&error) => return Err(ApiError::CommunityNameTaken),
+        Err(error) => return Err(ApiError::Db(error)),
+    }
+
+    sqlx::query(
+        "INSERT INTO community_members (community_id, user_id, role) VALUES ($1, $2, 'owner')",
+    )
+    .bind(&id)
+    .bind(&actor.id)
+    .execute(&mut *tx)
+    .await?;
+    tx.commit().await?;
+
+    get_community(pool, &id, Some(&actor.id))
+        .await?
+        .ok_or(ApiError::NotFound)
+}
+
+/// 编辑社区资料：owner/admin 或平台 operator；名称唯一冲突 409。
+pub async fn update_community(
+    pool: &PgPool,
+    community_id: &str,
+    actor: &UserRow,
+    patch: CommunityPatch<'_>,
+) -> Result<CommunityViewRow, ApiError> {
+    if manager_role(pool, community_id, actor).await?.is_none() {
+        return Err(ApiError::Forbidden);
+    }
+    let name = match patch.name {
+        Some(value) => Some(validate_community_name(value)?),
+        None => None,
+    };
+    let description = match patch.description {
+        Some(value) => Some(sanitize_text(
+            value,
+            MAX_COMMUNITY_DESCRIPTION_CHARS,
+            "社区简介最多 200 字",
+        )?),
+        None => None,
+    };
+    let avatar_color = match patch.avatar_color {
+        Some(value) => Some(validate_community_color(value)?),
+        None => None,
+    };
+    let rules = match patch.rules {
+        Some(value) => Some(sanitize_text(
+            value,
+            MAX_COMMUNITY_RULES_CHARS,
+            "社区规则最多 1000 字",
+        )?),
+        None => None,
+    };
+
+    let updated = sqlx::query(
+        "UPDATE communities \
+         SET name = COALESCE($2, name), description = COALESCE($3, description), \
+             avatar_color = COALESCE($4, avatar_color), rules = COALESCE($5, rules), \
+             updated_at = now() \
+         WHERE id = $1",
+    )
+    .bind(community_id)
+    .bind(&name)
+    .bind(&description)
+    .bind(&avatar_color)
+    .bind(&rules)
+    .execute(pool)
+    .await;
+    match updated {
+        Ok(_) => {}
+        Err(error) if is_unique_violation(&error) => return Err(ApiError::CommunityNameTaken),
+        Err(error) => return Err(ApiError::Db(error)),
+    }
+
+    get_community(pool, community_id, Some(&actor.id))
+        .await?
+        .ok_or(ApiError::NotFound)
+}
+
+// ---------------- 公告 ----------------
+
+#[derive(Debug, Clone, FromRow)]
+pub struct AnnouncementRow {
+    pub id: String,
+    pub community_id: String,
+    pub author_id: String,
+    pub title: String,
+    pub body: String,
+    pub pinned: bool,
+    pub created_at: OffsetDateTime,
+    pub updated_at: OffsetDateTime,
+}
+
+impl From<AnnouncementRow> for Announcement {
+    fn from(row: AnnouncementRow) -> Self {
+        Self {
+            id: row.id,
+            community_id: row.community_id,
+            author_id: row.author_id,
+            title: row.title,
+            body: row.body,
+            pinned: row.pinned,
+            created_at: row.created_at,
+            updated_at: row.updated_at,
+        }
+    }
+}
+
+fn validate_announcement_title(value: &str) -> Result<String, ApiError> {
+    let value = value.trim();
+    let length = value.chars().count();
+    if !(1..=MAX_ANNOUNCEMENT_TITLE_CHARS).contains(&length) {
+        return Err(ApiError::Invalid("公告标题需 1–100 个字符"));
+    }
+    if value.chars().any(char::is_control) {
+        return Err(ApiError::Invalid("公告标题包含非法字符"));
+    }
+    Ok(value.to_owned())
+}
+
+fn validate_announcement_body(value: &str) -> Result<String, ApiError> {
+    let value = value.trim_end();
+    if value.chars().count() > MAX_ANNOUNCEMENT_BODY_CHARS {
+        return Err(ApiError::Invalid("公告正文最多 2000 字"));
+    }
+    if value
+        .chars()
+        .any(|character| character.is_control() && !matches!(character, '\n' | '\r' | '\t'))
+    {
+        return Err(ApiError::Invalid("公告正文包含非法字符"));
+    }
+    Ok(value.to_owned())
+}
+
+pub async fn latest_announcement(
+    pool: &PgPool,
+    community_id: &str,
+) -> Result<Option<AnnouncementRow>, sqlx::Error> {
+    sqlx::query_as::<_, AnnouncementRow>(
+        "SELECT * FROM community_announcements WHERE community_id = $1 \
+         ORDER BY created_at DESC, id DESC LIMIT 1",
+    )
+    .bind(community_id)
+    .fetch_optional(pool)
+    .await
+}
+
+pub async fn list_announcements(
+    pool: &PgPool,
+    community_id: &str,
+    limit: i64,
+    before: Option<(OffsetDateTime, &str)>,
+) -> Result<Vec<AnnouncementRow>, sqlx::Error> {
+    let (before_at, before_id) = match before {
+        Some((at, id)) => (Some(at), Some(id)),
+        None => (None, None),
+    };
+    sqlx::query_as::<_, AnnouncementRow>(
+        "SELECT * FROM community_announcements \
+         WHERE community_id = $1 \
+           AND ($2::timestamptz IS NULL OR (created_at, id) < ($2, $3::text)) \
+         ORDER BY created_at DESC, id DESC LIMIT $4",
+    )
+    .bind(community_id)
+    .bind(before_at)
+    .bind(before_id)
+    .bind(limit)
+    .fetch_all(pool)
+    .await
+}
+
+pub async fn announcement_cursor_time(
+    pool: &PgPool,
+    community_id: &str,
+    announcement_id: &str,
+) -> Result<Option<OffsetDateTime>, sqlx::Error> {
+    sqlx::query_scalar(
+        "SELECT created_at FROM community_announcements WHERE community_id = $1 AND id = $2",
+    )
+    .bind(community_id)
+    .bind(announcement_id)
+    .fetch_optional(pool)
+    .await
+}
+
+pub async fn create_announcement(
+    pool: &PgPool,
+    community_id: &str,
+    author_id: &str,
+    title: &str,
+    body: Option<&str>,
+    pinned: bool,
+) -> Result<AnnouncementRow, ApiError> {
+    let title = validate_announcement_title(title)?;
+    let body = match body {
+        Some(value) => validate_announcement_body(value)?,
+        None => String::new(),
+    };
+    let id = format!("ann_{}", uuid::Uuid::new_v4().simple());
+    sqlx::query_as::<_, AnnouncementRow>(
+        "INSERT INTO community_announcements (id, community_id, author_id, title, body, pinned) \
+         VALUES ($1, $2, $3, $4, $5, $6) RETURNING *",
+    )
+    .bind(&id)
+    .bind(community_id)
+    .bind(author_id)
+    .bind(&title)
+    .bind(&body)
+    .bind(pinned)
+    .fetch_one(pool)
+    .await
+    .map_err(ApiError::Db)
+}
+
+pub async fn update_announcement(
+    pool: &PgPool,
+    community_id: &str,
+    announcement_id: &str,
+    title: Option<&str>,
+    body: Option<&str>,
+    pinned: Option<bool>,
+) -> Result<AnnouncementRow, ApiError> {
+    let title = match title {
+        Some(value) => Some(validate_announcement_title(value)?),
+        None => None,
+    };
+    let body = match body {
+        Some(value) => Some(validate_announcement_body(value)?),
+        None => None,
+    };
+    let row = sqlx::query_as::<_, AnnouncementRow>(
+        "UPDATE community_announcements \
+         SET title = COALESCE($3, title), body = COALESCE($4, body), \
+             pinned = COALESCE($5, pinned), updated_at = now() \
+         WHERE community_id = $1 AND id = $2 RETURNING *",
+    )
+    .bind(community_id)
+    .bind(announcement_id)
+    .bind(&title)
+    .bind(&body)
+    .bind(pinned)
+    .fetch_optional(pool)
+    .await?;
+    row.ok_or(ApiError::NotFound)
+}
+
+pub async fn delete_announcement(
+    pool: &PgPool,
+    community_id: &str,
+    announcement_id: &str,
+) -> Result<(), ApiError> {
+    let affected =
+        sqlx::query("DELETE FROM community_announcements WHERE community_id = $1 AND id = $2")
+            .bind(community_id)
+            .bind(announcement_id)
+            .execute(pool)
+            .await?
+            .rows_affected();
+    if affected == 0 {
+        return Err(ApiError::NotFound);
+    }
+    Ok(())
+}
+
+// ---------------- 置顶 / 精选 ----------------
+
+#[derive(Debug, Clone, FromRow)]
+pub struct PinRow {
+    pub community_id: String,
+    pub work_id: String,
+    pub kind: PinKind,
+    pub pinned_at: OffsetDateTime,
+}
+
+impl From<PinRow> for CommunityPin {
+    fn from(row: PinRow) -> Self {
+        Self {
+            community_id: row.community_id,
+            work_id: row.work_id,
+            kind: row.kind,
+            pinned_at: row.pinned_at,
+        }
+    }
+}
+
+pub async fn add_pin(
+    pool: &PgPool,
+    community_id: &str,
+    actor_id: &str,
+    work_id: &str,
+    kind: PinKind,
+) -> Result<PinRow, ApiError> {
+    let work = crate::works::find_work(pool, work_id)
+        .await?
+        .ok_or(ApiError::NotFound)?;
+    if work.community_id != community_id || work.status != crate::works::WorkStatus::Published {
+        return Err(ApiError::Invalid("只能置顶/精选本社区已发布的作品"));
+    }
+
+    let mut tx = pool.begin().await?;
+    if kind == PinKind::Pin {
+        let existing: Option<i32> = sqlx::query_scalar(
+            "SELECT 1 FROM community_pins \
+             WHERE community_id = $1 AND work_id = $2 AND kind = 'pin'",
+        )
+        .bind(community_id)
+        .bind(work_id)
+        .fetch_optional(&mut *tx)
+        .await?;
+        if existing.is_none() {
+            let count: i64 = sqlx::query_scalar(
+                "SELECT count(*) FROM community_pins WHERE community_id = $1 AND kind = 'pin'",
+            )
+            .bind(community_id)
+            .fetch_one(&mut *tx)
+            .await?;
+            if count >= MAX_PINS_PER_COMMUNITY {
+                return Err(ApiError::PinLimitReached);
+            }
+        }
+    }
+
+    sqlx::query(
+        "INSERT INTO community_pins (community_id, work_id, kind, pinned_by) \
+         VALUES ($1, $2, $3, $4) \
+         ON CONFLICT (community_id, work_id, kind) DO NOTHING",
+    )
+    .bind(community_id)
+    .bind(work_id)
+    .bind(kind)
+    .bind(actor_id)
+    .execute(&mut *tx)
+    .await?;
+
+    let row = sqlx::query_as::<_, PinRow>(
+        "SELECT community_id, work_id, kind, pinned_at FROM community_pins \
+         WHERE community_id = $1 AND work_id = $2 AND kind = $3",
+    )
+    .bind(community_id)
+    .bind(work_id)
+    .bind(kind)
+    .fetch_one(&mut *tx)
+    .await?;
+    tx.commit().await?;
+    Ok(row)
+}
+
+pub async fn remove_pin(
+    pool: &PgPool,
+    community_id: &str,
+    work_id: &str,
+    kind: PinKind,
+) -> Result<(), ApiError> {
+    let affected = sqlx::query(
+        "DELETE FROM community_pins WHERE community_id = $1 AND work_id = $2 AND kind = $3",
+    )
+    .bind(community_id)
+    .bind(work_id)
+    .bind(kind)
+    .execute(pool)
+    .await?
+    .rows_affected();
+    if affected == 0 {
+        return Err(ApiError::NotFound);
+    }
+    Ok(())
+}
+
+pub async fn pin_cursor_time(
+    pool: &PgPool,
+    community_id: &str,
+    work_id: &str,
+    kind: PinKind,
+) -> Result<Option<OffsetDateTime>, sqlx::Error> {
+    sqlx::query_scalar(
+        "SELECT pinned_at FROM community_pins \
+         WHERE community_id = $1 AND work_id = $2 AND kind = $3",
+    )
+    .bind(community_id)
+    .bind(work_id)
+    .bind(kind)
+    .fetch_optional(pool)
+    .await
 }

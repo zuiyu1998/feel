@@ -56,6 +56,7 @@ pub async fn setup(with_seed: bool) -> Option<(PgPool, Router)> {
         rate_limit_per_minute: 0,
         uv_day_offset_minutes: 0,
         operator_phones: vec!["13800000001".to_owned()],
+        max_communities_per_user: 3,
         media_dir: std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"))
             .join("target")
             .join("test-media")

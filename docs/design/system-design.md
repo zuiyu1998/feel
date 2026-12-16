@@ -177,6 +177,40 @@ CREATE UNIQUE INDEX community_members_one_owner_uidx
 CREATE INDEX community_members_user_idx ON community_members (user_id, joined_at DESC);
 CREATE INDEX community_members_community_idx
     ON community_members (community_id, role, joined_at DESC, user_id DESC);
+
+-- v5.1：社区名称唯一（大小写不敏感）
+CREATE UNIQUE INDEX communities_name_uidx ON communities (lower(name));
+
+CREATE TYPE pin_kind AS ENUM ('pin', 'feature');
+
+CREATE TABLE community_announcements (
+    id           text PRIMARY KEY,
+    community_id text NOT NULL REFERENCES communities (id) ON DELETE CASCADE,
+    author_id    text NOT NULL REFERENCES users (id),
+    title        text NOT NULL,
+    body         text NOT NULL DEFAULT '',
+    pinned       boolean NOT NULL DEFAULT false,
+    created_at   timestamptz NOT NULL DEFAULT now(),
+    updated_at   timestamptz NOT NULL DEFAULT now()
+);
+CREATE INDEX community_announcements_idx
+    ON community_announcements (community_id, created_at DESC, id DESC);
+
+CREATE TABLE community_pins (
+    community_id text NOT NULL REFERENCES communities (id) ON DELETE CASCADE,
+    work_id      text NOT NULL REFERENCES works (id) ON DELETE CASCADE,
+    kind         pin_kind NOT NULL,
+    pinned_by    text NOT NULL REFERENCES users (id),
+    pinned_at    timestamptz NOT NULL DEFAULT now(),
+    PRIMARY KEY (community_id, work_id, kind)
+);
+CREATE INDEX community_pins_idx
+    ON community_pins (community_id, kind, pinned_at DESC, work_id DESC);
+
+-- v5.1：举报归属社区（从目标作品/评论所属作品回填；无法推导回落 c1）
+ALTER TABLE reports ADD COLUMN community_id text REFERENCES communities (id);
+CREATE INDEX reports_community_idx
+    ON reports (community_id, status, created_at DESC, id DESC);
 CREATE INDEX users_members_idx ON users (community_id, last_active_at DESC);
 
 -- 登录身份：契约不暴露手机号，单独成表；一个用户一个手机号（v1）
@@ -394,13 +428,22 @@ HTTP 方法 / 路径 → 模块 → 权限（guest 可读 / member 才能写）�
 | `PATCH /me` | users | member | 昵称 2–20、唯一、30 天；`avatarColor` 白名单 → `200 User` |
 | `GET /me/works` | works | member | `WorkSummary[]`，支持 `status` 与 keyset 分页（v2/v1.3） |
 | `GET /me/badges` | badges | member | `influence DESC LIMIT 20` |
-| `GET /communities/{id}` | communities | guest | 社区详情：资料 + 成员数 + 已发布内容数 + `joined`/`myRole`（v5.0） |
+| `GET /communities` | communities | guest | 公开活跃社区列表：创建时间倒序，`?q=` 名称搜索 + keyset 分页（v5.1） |
+| `POST /communities` | communities | member | 创建社区（创建者 owner 并加入）；重名 409、创建数超 `MAX_COMMUNITIES_PER_USER` 409（v5.1） |
+| `GET /communities/{id}` | communities | guest | 社区详情：资料 + 成员数 + 已发布内容数 + `joined`/`myRole` + `latestAnnouncement`（v5.0/v5.1） |
+| `PATCH /communities/{id}` | communities | owner/admin/operator | 编辑名称/简介/头像色/规则；重名 409 `community_name_taken`（v5.1） |
 | `GET /communities/{id}/members` | communities | guest | `last_active_at DESC, id DESC`，`role` 筛选、`q` 昵称搜索、keyset 分页（v5.0） |
 | `POST /communities/{id}/join` | communities | member | 幂等加入（成员），返回 `CommunityMembership`（v5.0） |
 | `DELETE /communities/{id}/join` | communities | member | 退出：owner 409 `owner_cannot_leave`；退出主社区切换主社区，否则 409 `home_community_locked`（v5.0） |
 | `GET /me/communities` | communities | member | 已加入社区 + 角色 + `joinedAt`（v5.0） |
 | `PATCH /communities/{id}/members/{userId}/role` | communities | member/operator | owner/admin 或平台 operator；仅可设 member/moderator/admin；不能改自己/owner（v5.0） |
-| `GET /communities/{id}/works` | communities | guest | 社区已发布作品，`?kind=` 类型筛选 + keyset 分页；未知社区 404（v5.0） |
+| `GET /communities/{id}/works` | communities | guest | 社区作品，`?kind=` 类型筛选、`?feed=latest|pinned|featured` + keyset 分页；未知社区 404（v5.0/v5.1） |
+| `GET /communities/{id}/announcements` | communities | guest | 公告列表（创建时间倒序，keyset 分页）（v5.1） |
+| `POST /communities/{id}/announcements` | communities | owner/admin/operator | 发布公告（标题 1–100、正文 ≤2000、`pinned`）（v5.1） |
+| `PATCH /communities/{id}/announcements/{announcementId}` | communities | owner/admin/operator | 编辑公告（部分字段）（v5.1） |
+| `DELETE /communities/{id}/announcements/{announcementId}` | communities | owner/admin/operator | 删除公告（v5.1） |
+| `POST /communities/{id}/pins` | communities | owner/admin/operator | 置顶/精选本社区已发布作品（幂等；置顶最多 3 篇，超限 409 `pin_limit_reached`）（v5.1） |
+| `DELETE /communities/{id}/pins/{workId}?kind=` | communities | owner/admin/operator | 取消置顶/精选（`kind` 必填）（v5.1） |
 | `GET /communities/{id}/works/recommended` | communities | guest | 社区推荐：`unique_views + saved_by*5`，`?limit=` 默认 20 最多 50（v5.0） |
 | `GET /community/members` | community | guest | 兼容别名（deprecated）：主社区成员（排除自己，游客默认 c1） |
 | `GET /community/works` | community | guest | 兼容别名（deprecated）：主社区已发布作品（WorkSummary，v2） |
@@ -425,8 +468,8 @@ HTTP 方法 / 路径 → 模块 → 权限（guest 可读 / member 才能写）�
 | `GET /media/{id}` | media | guest | 公开读取图片，`Cache-Control: immutable`（v4.3） |
 | `POST /works/{id}/unpublish` | works | member | published → draft，`publishedAt` 置空；非已发布 `409 not_published`（v3） |
 | `DELETE /works/{id}` | works | member | 软删除，之后任何读取 404（v3） |
-| `GET /moderation/reports` | reports | operator | 举报列表，`X-Moderator-Token` 鉴权（v3） |
-| `POST /moderation/reports/{id}/resolve` | reports | moderator/operator | `dismiss` / `delete_comment` / `delete_work`；重复处理 `409 already_resolved`（v3/v4） |
+| `GET /moderation/reports` | reports | 平台 moderator/operator 或社区 owner/admin/moderator | 举报列表（含 `communityId`，`?status=&communityId=&limit=&cursor=`）；社区角色仅可见其管理的社区（v3/v5.1） |
+| `POST /moderation/reports/{id}/resolve` | reports | 平台 moderator/operator 或社区 owner/admin/moderator | `dismiss` / `delete_comment` / `delete_work`；按举报所属社区鉴权；重复处理 `409 already_resolved`（v3/v4/v5.1） |
 | `GET /moderation/users` | moderation | operator | 用户列表，`?role=&limit=&cursor=`（v4.6） |
 | `PATCH /moderation/users/{id}/role` | moderation | operator | 修改角色，不能改自己（v4） |
 | `GET /users/{id}` | reactions | guest | 前 20 徽章 + `totalBadges` + `connected` + `alreadyReacted` |
@@ -452,6 +495,9 @@ HTTP 方法 / 路径 → 模块 → 权限（guest 可读 / member 才能写）�
 | `not_community_member` | 403 | 发帖/导入到未加入的社区（v5.0） |
 | `owner_cannot_leave` | 409 | 社区 owner 直接退出社区（v5.0） |
 | `home_community_locked` | 409 | 退出主社区且没有其他已加入社区（v5.0） |
+| `community_name_taken` | 409 | 创建/改名时社区名称已被占用（大小写不敏感唯一）（v5.1） |
+| `community_limit_reached` | 409 | 用户拥有的社区数已达 `MAX_COMMUNITIES_PER_USER`（v5.1） |
+| `pin_limit_reached` | 409 | 社区置顶作品已达 3 篇上限（v5.1） |
 | `nickname_taken` | 409 | `PATCH /me` 唯一索引冲突 |
 | `nickname_locked` | 409 | `PATCH /me` 距 `nickname_changed_at` < 30 天 |
 | `not_found` | 404 | 作品 / 评论 / 徽章 / 用户不存在（含草稿对他人的 404） |
@@ -642,6 +688,24 @@ PATCH /me { nickname, avatarColor }
 - 兼容：旧 `/community/members|works|recommended` 为 deprecated 别名，解析为登录用户主社区（游客默认 `c1`）。
 - 种子：`c1`（u1 owner、u2 moderator、u3/u4 member；原 6 篇作品）与 `c2`「城市漫步」（u3 owner、u4 member；演示作品 b1 文章、b2 问题）。
 
+### 5.17 社区迭代 2（契约 v5.1）
+
+- 社区列表/创建/编辑：`GET /communities` 仅返回 active 社区，按 `created_at DESC, id DESC` keyset 分页、`q` 名称子串（大小写不敏感）；
+  `POST /communities` 校验名称 2–20 字（`trim` 后、无控制字符）、简介 ≤200、规则 ≤1000、头像色取自用户 8 色调色板（默认 `#FDE68A`），
+  创建者为 owner 并自动加入；名称唯一索引 `lower(name)` → 冲突 `409 community_name_taken`；按 owner 计数检查 `MAX_COMMUNITIES_PER_USER`（默认 3）→ 超限 `409 community_limit_reached`。
+  `PATCH /communities/{id}` 权限为社区 owner/admin 或平台 operator（`manager_role`），支持部分字段更新，仍走同一校验与唯一约束。
+- 公告：`community_announcements`（title 1–100、body ≤2000、pinned）；写操作要求 owner/admin/operator；读取公开、创建时间倒序 keyset 分页；
+  社区详情 `latestAnnouncement` 取最新一条（`created_at DESC, id DESC`）。
+- 置顶/精选：`community_pins(community_id, work_id, kind, pinned_by, pinned_at)`，`kind` 为 `pin`/`feature`；
+  仅可置顶/精选**本社区已发布未删除**作品（否则 400，作品不存在 404）；置顶每社区最多 3 篇（幂等重复置顶不占新名额），超限 409 `pin_limit_reached`；`feature` 不限数量；
+  写操作同公告权限。`GET /communities/{id}/works?feed=latest|pinned|featured`：latest 走原发布时间排序；pinned/featured 联表 `community_pins`
+  按 `pinned_at DESC, work_id DESC` 排序，游标解析为对应 feed 的 `pinned_at`（非该 feed 作品返回空页）；可与 `kind` 过滤组合。
+- 举报按社区：`reports.community_id`（创建时由作品/评论所属作品反查；历史数据回填，无法推导回落 `c1`；响应 `Report.communityId`）。
+  - 列表/处理权限：平台 `moderator`/`operator` 可访问全部举报（`?communityId=` 可筛选）；
+    社区 `owner`/`admin`/`moderator` 仅可访问 `community_members` 中其为管理角色的社区举报（默认过滤到可管理社区；显式 `?communityId=` 指定无权社区 → 403；无任何可管理社区且非平台角色 → 403）；
+  - 解决举报时先按举报所属社区校验社区权限，再执行 `dismiss` / `delete_comment` / `delete_work`；
+  - `GET /moderation/users`、`PATCH /moderation/users/{id}/role` 仍仅平台 operator。
+
 ### 5.13 文章上传（契约 v4.3）
 
 **媒体（图片）**：`POST /media` 接收 multipart `file`，按**文件头**识别 png / jpeg / webp / gif
@@ -722,6 +786,7 @@ POST /works/{id}/publish  → draft → published，写 published_at；重复发
    - 角色管理：平台 operator 可管理任意社区；否则仅本社区 owner/admin；owner 可任免 admin/moderator/member，
      admin 仅可管理 member/moderator 且不能任命 admin；不能改自己、不能设/改 owner；
    - 注销 owner 时社区 owner 转给最早加入的其他成员；旧 `/community/*` 保留为兼容别名（deprecated）。
+   - v5.1 社区管理权限：社区 owner/admin 可编辑社区、管理公告与置顶/精选；社区 owner/admin/moderator 可查看并处理本社区举报（平台 moderator/operator 仍可处理全部举报）。
 6. 无跨域需求（同源部署），CORS 默认关闭；如接管理后台再按来源白名单开启。
 
 ## 8. 配置、迁移与运维
@@ -731,6 +796,7 @@ POST /works/{id}/publish  → draft → published，写 published_at；重复发
 | `DATABASE_URL` | `postgres://feel@localhost/feel` | sqlx 连接串 |
 | `BIND_ADDR` | `0.0.0.0:8080` | 监听地址 |
 | `SMS_MOCK_CODE` | `123456` | 重置密码的 mock 短信验证码（开发/演示用） |
+| `MAX_COMMUNITIES_PER_USER` | `3` | 每用户可创建的社区数量上限（v5.1） |
 | `ENABLE_DEV_API` | `true`（开发）/ `false`（生产） | 是否挂载 `/dev/*` |
 | `ENABLE_SCHEDULER` | `true` | 关闭后只跑 HTTP（多副本时仅一个副本开） |
 | `BADGE_DISPATCH_AT` | `03:00` | T+1 派发时刻（UTC） |
@@ -820,6 +886,7 @@ UV 的「天」按 `UV_DAY_TZ` 归日（默认 UTC，例如 `+08:00`），与 T+
 - **v4.9.0**（契约子模块 `dad7940`）：新增 `PATCH /me/password`（修改密码，保留当前会话）与 `POST /auth/password/reset`（验证码重置，撤销全部会话）；新错误码 `invalid_current_password`（400）与 `invalid_code`（401）。
 - **v4.9.1**（契约子模块 `411b672`）：重置密码验证码错误由 `400 invalid_code` 调整为 `401 invalid_code`（凭证校验失败语义）。
 - **v5.0.0**（契约子模块 `3e57b64`）：社区维度——多社区资料与 `community_members`（迁移 `0010`），社区详情/成员/加入退出/我的社区/角色管理，社区作品与推荐按社区隔离（支持 `kind` 筛选），发帖归属社区与回答同社区校验；旧 `/community/*` 标记 deprecated 兼容别名；种子新增社区 `c2` 与演示作品 `b1/b2`。
+- **v5.1.0**（契约子模块 `0cc4038`）：社区迭代 2（迁移 `0011`）——社区列表/创建/编辑（名称唯一、创建上限配置 `MAX_COMMUNITIES_PER_USER`）、公告 CRUD 与社区详情 `latestAnnouncement`、置顶/精选（每社区置顶最多 3 篇）与作品列表 `feed=latest|pinned|featured`、举报归属社区（`Report.communityId`）及社区 owner/admin/moderator 的举报审核范围；新增错误码 `community_name_taken`、`community_limit_reached`、`pin_limit_reached`；新增测试 `tests/community_v2.rs`。
 
 ## 12. 契约缺口与待决问题
 

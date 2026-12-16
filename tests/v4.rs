@@ -182,7 +182,7 @@ async fn operator_can_change_roles_but_not_own() {
     let (status, user) = send(
         &app,
         "PATCH",
-        "/api/v1/moderation/users/u3/role",
+        "/api/v1/moderation/users/u4/role",
         Some(&operator_token),
         Some(json!({ "role": "moderator" })),
     )
@@ -191,12 +191,12 @@ async fn operator_can_change_roles_but_not_own() {
     assert_eq!(user["role"], "moderator");
 
     // 新 moderator 可以审核
-    let (_, u3_token) = common::login(&app, "13800000003").await;
+    let (_, u4_token) = common::login(&app, "13800000004").await;
     let (status, _) = send(
         &app,
         "GET",
         "/api/v1/moderation/reports",
-        Some(&u3_token),
+        Some(&u4_token),
         None,
     )
     .await;
@@ -206,7 +206,7 @@ async fn operator_can_change_roles_but_not_own() {
     let (_, _) = send(
         &app,
         "PATCH",
-        "/api/v1/moderation/users/u3/role",
+        "/api/v1/moderation/users/u4/role",
         Some(&operator_token),
         Some(json!({ "role": "member" })),
     )
@@ -215,7 +215,7 @@ async fn operator_can_change_roles_but_not_own() {
         &app,
         "GET",
         "/api/v1/moderation/reports",
-        Some(&u3_token),
+        Some(&u4_token),
         None,
     )
     .await;
@@ -236,7 +236,7 @@ async fn operator_can_change_roles_but_not_own() {
     let (status, _) = send(
         &app,
         "PATCH",
-        "/api/v1/moderation/users/u3/role",
+        "/api/v1/moderation/users/u4/role",
         Some(&operator_token),
         Some(json!({ "role": "admin" })),
     )

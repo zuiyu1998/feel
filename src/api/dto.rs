@@ -211,6 +211,34 @@ pub struct Community {
     pub created_at: OffsetDateTime,
     pub joined: bool,
     pub my_role: Option<CommunityRole>,
+    pub latest_announcement: Option<Announcement>,
+}
+
+/// `#/components/schemas/Announcement`（契约 v5.1）
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Announcement {
+    pub id: String,
+    pub community_id: String,
+    pub author_id: String,
+    pub title: String,
+    pub body: String,
+    pub pinned: bool,
+    #[serde(with = "ts")]
+    pub created_at: OffsetDateTime,
+    #[serde(with = "ts")]
+    pub updated_at: OffsetDateTime,
+}
+
+/// `#/components/schemas/CommunityPin`（契约 v5.1）
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CommunityPin {
+    pub community_id: String,
+    pub work_id: String,
+    pub kind: crate::communities::PinKind,
+    #[serde(with = "ts")]
+    pub pinned_at: OffsetDateTime,
 }
 
 /// `#/components/schemas/CommunityMember`（契约 v5.0：含社区角色与加入时间）
@@ -251,6 +279,64 @@ pub struct MyCommunity {
 #[serde(rename_all = "camelCase")]
 pub struct ChangeCommunityRoleRequest {
     pub role: String,
+}
+
+/// `POST /communities` 请求体（契约 v5.1）
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CreateCommunityRequest {
+    pub name: String,
+    #[serde(default)]
+    pub description: Option<String>,
+    #[serde(default)]
+    pub avatar_color: Option<String>,
+    #[serde(default)]
+    pub rules: Option<String>,
+}
+
+/// `PATCH /communities/{id}` 请求体（契约 v5.1）
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct UpdateCommunityRequest {
+    #[serde(default)]
+    pub name: Option<String>,
+    #[serde(default)]
+    pub description: Option<String>,
+    #[serde(default)]
+    pub avatar_color: Option<String>,
+    #[serde(default)]
+    pub rules: Option<String>,
+}
+
+/// `POST /communities/{id}/announcements` 请求体（契约 v5.1）
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CreateAnnouncementRequest {
+    pub title: String,
+    #[serde(default)]
+    pub body: Option<String>,
+    #[serde(default)]
+    pub pinned: Option<bool>,
+}
+
+/// `PATCH /communities/{id}/announcements/{announcementId}` 请求体（契约 v5.1）
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct UpdateAnnouncementRequest {
+    #[serde(default)]
+    pub title: Option<String>,
+    #[serde(default)]
+    pub body: Option<String>,
+    #[serde(default)]
+    pub pinned: Option<bool>,
+}
+
+/// `POST /communities/{id}/pins` 请求体（契约 v5.1）
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CreatePinRequest {
+    pub work_id: String,
+    pub kind: String,
 }
 
 /// `POST /works/{id}/views` 响应
@@ -353,6 +439,7 @@ pub enum ReportStatus {
 #[serde(rename_all = "camelCase")]
 pub struct Report {
     pub id: String,
+    pub community_id: String,
     pub target_type: String,
     pub target_id: String,
     pub reason: String,

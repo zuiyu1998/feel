@@ -270,14 +270,14 @@ async fn role_change_updates_effective_permissions() {
     };
 
     let (_, operator_token) = common::login(&app, "13800000001").await;
-    let (_, u3_token) = common::login(&app, "13800000003").await;
+    let (_, u4_token) = common::login(&app, "13800000004").await;
 
     // 初始 member：无审核权限
     let (status, _) = send(
         &app,
         "GET",
         "/api/v1/moderation/reports",
-        Some(&u3_token),
+        Some(&u4_token),
         None,
     )
     .await;
@@ -287,13 +287,13 @@ async fn role_change_updates_effective_permissions() {
     let (status, _) = send(
         &app,
         "PATCH",
-        "/api/v1/moderation/users/u3/role",
+        "/api/v1/moderation/users/u4/role",
         Some(&operator_token),
         Some(json!({ "role": "moderator" })),
     )
     .await;
     assert_eq!(status, StatusCode::OK);
-    let (_, session) = send(&app, "GET", "/api/v1/session", Some(&u3_token), None).await;
+    let (_, session) = send(&app, "GET", "/api/v1/session", Some(&u4_token), None).await;
     assert_eq!(
         perms(&session),
         vec!["reports:read".to_owned(), "reports:resolve".to_owned()]
@@ -302,7 +302,7 @@ async fn role_change_updates_effective_permissions() {
         &app,
         "GET",
         "/api/v1/moderation/reports",
-        Some(&u3_token),
+        Some(&u4_token),
         None,
     )
     .await;
@@ -312,7 +312,7 @@ async fn role_change_updates_effective_permissions() {
     let (status, _) = send(
         &app,
         "PATCH",
-        "/api/v1/moderation/users/u3/role",
+        "/api/v1/moderation/users/u4/role",
         Some(&operator_token),
         Some(json!({ "role": "member" })),
     )
@@ -322,11 +322,11 @@ async fn role_change_updates_effective_permissions() {
         &app,
         "GET",
         "/api/v1/moderation/reports",
-        Some(&u3_token),
+        Some(&u4_token),
         None,
     )
     .await;
     assert_eq!(status, StatusCode::FORBIDDEN);
-    let (_, session) = send(&app, "GET", "/api/v1/session", Some(&u3_token), None).await;
+    let (_, session) = send(&app, "GET", "/api/v1/session", Some(&u4_token), None).await;
     assert_eq!(perms(&session), Vec::<String>::new());
 }

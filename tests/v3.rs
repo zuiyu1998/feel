@@ -215,7 +215,7 @@ async fn moderation_requires_role_and_lists_reports() {
     assert_eq!(body["code"], "unauthorized");
 
     // 普通成员 → 403
-    let (_, member_token) = common::login(&app, "13800000003").await;
+    let (_, member_token) = common::login(&app, "13800000004").await;
     let (status, body) = send(
         &app,
         "GET",

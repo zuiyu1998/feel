@@ -264,30 +264,69 @@ pub async fn community_members(
     ))
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum WorksFeed {
+    Latest,
+    Pinned,
+    Featured,
+}
+
 async fn list_community_works(
     state: &AppState,
     community_id: &str,
     kind: Option<works::WorkKind>,
+    feed: WorksFeed,
     page: &PageQuery,
 ) -> Result<Json<Vec<WorkSummary>>, ApiError> {
     communities::ensure_exists(&state.pool, community_id).await?;
     let limit = page.limit(Some(works::COMMUNITY_LIMIT))?;
-    let before = match page.cursor_id() {
-        Some(id) => match works::cursor_time_published(&state.pool, id).await? {
-            Some(at) => Some((at, id.to_owned())),
-            None => return Ok(Json(Vec::new())),
-        },
-        None => None,
+    let rows = match feed {
+        WorksFeed::Latest => {
+            let before = match page.cursor_id() {
+                Some(id) => match works::cursor_time_published(&state.pool, id).await? {
+                    Some(at) => Some((at, id.to_owned())),
+                    None => return Ok(Json(Vec::new())),
+                },
+                None => None,
+            };
+            works::published_works(
+                &state.pool,
+                community_id,
+                kind,
+                limit,
+                before.as_ref().map(|(at, id)| (at, id.as_str())),
+            )
+            .await?
+        }
+        WorksFeed::Pinned | WorksFeed::Featured => {
+            let pin_kind = if feed == WorksFeed::Pinned {
+                communities::PinKind::Pin
+            } else {
+                communities::PinKind::Feature
+            };
+            let before = match page.cursor_id() {
+                Some(id) => {
+                    match communities::pin_cursor_time(&state.pool, community_id, id, pin_kind)
+                        .await?
+                    {
+                        Some(at) => Some((at, id.to_owned())),
+                        None => return Ok(Json(Vec::new())),
+                    }
+                }
+                None => None,
+            };
+            works::pinned_works(
+                &state.pool,
+                community_id,
+                pin_kind,
+                kind,
+                limit,
+                before.as_ref().map(|(at, id)| (at, id.as_str())),
+            )
+            .await?
+        }
     };
-    let works = works::published_works(
-        &state.pool,
-        community_id,
-        kind,
-        limit,
-        before.as_ref().map(|(at, id)| (at, id.as_str())),
-    )
-    .await?;
-    Ok(Json(works.into_iter().map(WorkSummary::from).collect()))
+    Ok(Json(rows.into_iter().map(WorkSummary::from).collect()))
 }
 
 /// `GET /community/works`（兼容别名，deprecated）：主社区（游客为默认社区）已发布作品。
@@ -297,7 +336,7 @@ pub async fn community_works(
     query: PageQuery,
 ) -> Result<Json<Vec<WorkSummary>>, ApiError> {
     let community_id = primary_community(&user);
-    list_community_works(&state, &community_id, None, &query).await
+    list_community_works(&state, &community_id, None, WorksFeed::Latest, &query).await
 }
 
 /// `GET /communities/{id}/works?kind=&limit=&cursor=`：社区已发布作品（契约 v5.0）。
@@ -313,8 +352,17 @@ pub async fn community_works_by_id(
         )?),
         _ => None,
     };
+    let feed = match query_value(&pairs, "feed") {
+        Some(Some(value)) if !value.is_empty() => match value.as_str() {
+            "latest" => WorksFeed::Latest,
+            "pinned" => WorksFeed::Pinned,
+            "featured" => WorksFeed::Featured,
+            _ => return Err(ApiError::Invalid("feed 只能是 latest / pinned / featured")),
+        },
+        _ => WorksFeed::Latest,
+    };
     let page = page_from_pairs(&pairs)?;
-    list_community_works(&state, &id, kind, &page).await
+    list_community_works(&state, &id, kind, feed, &page).await
 }
 
 /// `GET /works/{id}/answers`：问题的已发布回答（keyset 分页，契约 v4.7）。

@@ -80,6 +80,15 @@ pub enum ApiError {
     /// 退出主社区后没有其他已加入社区（契约 v5.0）。
     #[error("home_community_locked")]
     HomeCommunityLocked,
+    /// 社区名称已被占用（契约 v5.1）。
+    #[error("community_name_taken")]
+    CommunityNameTaken,
+    /// 用户拥有的社区数量已达上限（契约 v5.1）。
+    #[error("community_limit_reached")]
+    CommunityLimitReached,
+    /// 社区置顶数量已达上限（契约 v5.1）。
+    #[error("pin_limit_reached")]
+    PinLimitReached,
     /// 其它参数校验失败：统一 `400 invalid_request`，message 说明具体原因。
     #[error("{0}")]
     Invalid(&'static str),
@@ -125,6 +134,9 @@ impl ApiError {
             ApiError::NotCommunityMember => "not_community_member",
             ApiError::OwnerCannotLeave => "owner_cannot_leave",
             ApiError::HomeCommunityLocked => "home_community_locked",
+            ApiError::CommunityNameTaken => "community_name_taken",
+            ApiError::CommunityLimitReached => "community_limit_reached",
+            ApiError::PinLimitReached => "pin_limit_reached",
             ApiError::InvalidPhone => "invalid_phone",
             ApiError::InvalidPassword => "invalid_password",
             ApiError::InvalidCredentials => "invalid_credentials",
@@ -162,7 +174,10 @@ impl ApiError {
             ApiError::WorkLocked
             | ApiError::AlreadyPublished
             | ApiError::OwnerCannotLeave
-            | ApiError::HomeCommunityLocked => StatusCode::CONFLICT,
+            | ApiError::HomeCommunityLocked
+            | ApiError::CommunityNameTaken
+            | ApiError::CommunityLimitReached
+            | ApiError::PinLimitReached => StatusCode::CONFLICT,
             ApiError::AlreadyReported | ApiError::AlreadyResolved | ApiError::NotPublished => {
                 StatusCode::CONFLICT
             }
@@ -199,6 +214,9 @@ impl ApiError {
             ApiError::NotCommunityMember => "你不是该社区成员",
             ApiError::OwnerCannotLeave => "社区所有者不能直接退出，需先转让",
             ApiError::HomeCommunityLocked => "至少需要保留一个已加入的社区",
+            ApiError::CommunityNameTaken => "社区名称已被占用",
+            ApiError::CommunityLimitReached => "创建的社区数量已达上限",
+            ApiError::PinLimitReached => "置顶作品数量已达上限",
             ApiError::AlreadyReported => "你已经举报过这条评论了",
             ApiError::AlreadyResolved => "该举报已经处理过了",
             ApiError::NotPublished => "作品当前不是已发布状态",

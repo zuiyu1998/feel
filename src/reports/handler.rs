@@ -8,18 +8,42 @@ use crate::api::AppState;
 use crate::api::PathId;
 use crate::api::cursor::{page_from_pairs, parse_query, query_value};
 use crate::api::dto::{ChangeRoleRequest, Report, ReportStatus, ResolveReportRequest, User};
-use crate::auth::{Moderator, Operator};
+use crate::auth::{AuthUser, Operator};
 use crate::error::ApiError;
 use crate::reports;
 use crate::users::{self, UserRole};
 
-/// `GET /moderation/reports?status=&limit=&cursor=`
+/// `GET /moderation/reports?status=&communityId=&limit=&cursor=`
+///
+/// 平台 moderator/operator 可见全部；社区 owner/admin/moderator 仅可见其管理的社区（v5.1）。
 pub async fn list_reports(
     State(state): State<AppState>,
-    Moderator(_user): Moderator,
+    AuthUser(actor): AuthUser,
     RawQuery(raw): RawQuery,
 ) -> Result<Json<Vec<Report>>, ApiError> {
+    let platform = actor.role.can_moderate();
+    let accessible = if platform {
+        Vec::new()
+    } else {
+        crate::communities::moderated_communities(&state.pool, &actor.id).await?
+    };
+    if !platform && accessible.is_empty() {
+        return Err(ApiError::Forbidden);
+    }
+
     let pairs = parse_query(raw.as_deref());
+    let community_filter = match query_value(&pairs, "communityId") {
+        Some(Some(value)) if !value.is_empty() => {
+            if value.chars().count() > 200 || value.chars().any(char::is_control) {
+                return Err(ApiError::Invalid("communityId 不合法"));
+            }
+            if !platform && !accessible.contains(&value) {
+                return Err(ApiError::Forbidden);
+            }
+            Some(value)
+        }
+        _ => None,
+    };
     let status = match query_value(&pairs, "status") {
         Some(Some(value)) if !value.is_empty() => match value.as_str() {
             "pending" => ReportStatus::Pending,
@@ -44,9 +68,16 @@ pub async fn list_reports(
         None => None,
     };
 
+    let allowed = if platform {
+        None
+    } else {
+        Some(accessible.as_slice())
+    };
     let rows = reports::list(
         &state.pool,
         status,
+        community_filter.as_deref(),
+        allowed,
         limit,
         before.as_ref().map(|(at, id)| (at, id.as_str())),
     )
@@ -55,12 +86,23 @@ pub async fn list_reports(
 }
 
 /// `POST /moderation/reports/{id}/resolve`
+///
+/// 平台 moderator/operator 可处理全部；社区 owner/admin/moderator 只能处理其管理社区的举报（v5.1）。
 pub async fn resolve_report(
     State(state): State<AppState>,
-    Moderator(_user): Moderator,
+    AuthUser(actor): AuthUser,
     PathId(id): PathId,
     ApiJson(request): ApiJson<ResolveReportRequest>,
 ) -> Result<Json<Report>, ApiError> {
+    if !actor.role.can_moderate() {
+        let accessible = crate::communities::moderated_communities(&state.pool, &actor.id).await?;
+        let Some(community_id) = reports::report_community(&state.pool, &id).await? else {
+            return Err(ApiError::NotFound);
+        };
+        if !accessible.contains(&community_id) {
+            return Err(ApiError::Forbidden);
+        }
+    }
     let report =
         reports::resolve(&state.pool, &id, &request.decision, request.note.as_deref()).await?;
     Ok(Json(report))

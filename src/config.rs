@@ -22,6 +22,8 @@ pub struct Config {
     pub uv_day_offset_minutes: i32,
     /// 登录时提升为 operator 的手机号（运营账号引导）。
     pub operator_phones: Vec<String>,
+    /// 每用户最多拥有的社区数（创建上限，v5.1）。
+    pub max_communities_per_user: u32,
     /// 媒体文件存放目录（封面 / 正文配图）。
     pub media_dir: std::path::PathBuf,
     /// 单张图片大小上限（字节）。
@@ -118,6 +120,13 @@ impl Config {
             None => 5 * 1024 * 1024,
         };
 
+        let max_communities_per_user = match get("MAX_COMMUNITIES_PER_USER") {
+            Some(value) => value.parse().map_err(|_| ConfigError::Invalid {
+                name: "MAX_COMMUNITIES_PER_USER",
+                value,
+            })?,
+            None => 3,
+        };
         let operator_phones = get("OPERATOR_PHONES")
             .map(|value| {
                 value
@@ -148,6 +157,7 @@ impl Config {
             rate_limit_per_minute,
             uv_day_offset_minutes,
             operator_phones,
+            max_communities_per_user,
             media_dir,
             media_max_bytes,
         })

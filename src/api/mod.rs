@@ -85,7 +85,29 @@ pub fn router(state: AppState) -> Router {
             "/community/works/recommended",
             get(works_handler::recommended_works),
         )
-        .route("/communities/{id}", get(communities_handler::get_community))
+        .route(
+            "/communities",
+            get(communities_handler::list_communities).post(communities_handler::create_community),
+        )
+        .route(
+            "/communities/{id}",
+            get(communities_handler::get_community).patch(communities_handler::update_community),
+        )
+        .route(
+            "/communities/{id}/announcements",
+            get(communities_handler::list_announcements)
+                .post(communities_handler::create_announcement),
+        )
+        .route(
+            "/communities/{id}/announcements/{announcementId}",
+            patch(communities_handler::update_announcement)
+                .delete(communities_handler::delete_announcement),
+        )
+        .route("/communities/{id}/pins", post(communities_handler::add_pin))
+        .route(
+            "/communities/{id}/pins/{workId}",
+            delete(communities_handler::remove_pin),
+        )
         .route(
             "/communities/{id}/members",
             get(communities_handler::list_members),

@@ -365,6 +365,47 @@ pub async fn recommended_works(
     .await
 }
 
+/// 社区置顶/精选作品：按置顶时间倒序（keyset 分页）。
+pub async fn pinned_works(
+    pool: &PgPool,
+    community_id: &str,
+    pin_kind: crate::communities::PinKind,
+    kind: Option<WorkKind>,
+    limit: Option<i64>,
+    before: Option<(&OffsetDateTime, &str)>,
+) -> Result<Vec<WorkWithStats>, sqlx::Error> {
+    let (at, id) = match before {
+        Some((at, id)) => (Some(*at), Some(id)),
+        None => (None, None),
+    };
+    sqlx::query_as::<_, WorkWithStats>(
+        "SELECT w.*, v.duration_seconds, a.question_id, \
+                COALESCE(s.views, 0) AS views, \
+                COALESCE(s.unique_views, 0) AS unique_views, \
+                COALESCE(s.saved_by, 0) AS saved_by, \
+                COALESCE(s.likes, 0) AS likes \
+         FROM community_pins p \
+         JOIN works w ON w.id = p.work_id \
+         LEFT JOIN work_videos v ON v.work_id = w.id \
+         LEFT JOIN work_answers a ON a.work_id = w.id \
+         LEFT JOIN article_stats s ON s.article_id = w.id \
+         WHERE p.community_id = $1 AND p.kind = $2::pin_kind \
+           AND w.status = 'published' AND w.deleted_at IS NULL \
+           AND ($3::work_kind IS NULL OR w.kind = $3) \
+           AND ($4::timestamptz IS NULL OR (p.pinned_at, w.id) < ($4, $5::text)) \
+         ORDER BY p.pinned_at DESC, w.id DESC \
+         LIMIT $6",
+    )
+    .bind(community_id)
+    .bind(pin_kind)
+    .bind(kind)
+    .bind(at)
+    .bind(id)
+    .bind(limit)
+    .fetch_all(pool)
+    .await
+}
+
 /// `GET /me/works` 的 status 过滤。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum MyWorksStatus {
