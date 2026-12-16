@@ -21,7 +21,7 @@ async fn login_returns_role_and_promotes_operator() {
         "POST",
         "/api/v1/auth/register",
         None,
-        Some(json!({ "phone": "13800009999", "nickname": "新来的" })),
+        Some(json!({ "phone": "13800009999", "nickname": "新来的", "password": common::PASSWORD })),
     )
     .await;
     assert_eq!(status, StatusCode::CREATED);
@@ -33,7 +33,7 @@ async fn login_returns_role_and_promotes_operator() {
         "POST",
         "/api/v1/auth/login",
         None,
-        Some(json!({ "phone": "13800000001" })),
+        Some(json!({ "phone": "13800000001", "password": common::PASSWORD })),
     )
     .await;
     assert_eq!(operator["user"]["role"], "operator");
@@ -44,7 +44,7 @@ async fn login_returns_role_and_promotes_operator() {
         "POST",
         "/api/v1/auth/login",
         None,
-        Some(json!({ "phone": "13800000002" })),
+        Some(json!({ "phone": "13800000002", "password": common::PASSWORD })),
     )
     .await;
     assert_eq!(moderator["user"]["role"], "moderator");

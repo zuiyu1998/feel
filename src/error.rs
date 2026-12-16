@@ -11,8 +11,12 @@ pub enum ApiError {
     Unauthorized,
     #[error("invalid_phone")]
     InvalidPhone,
-    #[error("invalid_code")]
-    InvalidCode,
+    /// 密码不符合规则（契约 v4.8）。
+    #[error("invalid_password")]
+    InvalidPassword,
+    /// 登录密码错误（契约 v4.8）。
+    #[error("invalid_credentials")]
+    InvalidCredentials,
     #[error("not_found")]
     NotFound,
     #[error("forbidden")]
@@ -67,6 +71,9 @@ pub enum ApiError {
     /// 请求体无法解析等通用 400。
     #[error("invalid_request")]
     InvalidRequest,
+    /// 内部错误（如密码哈希失败，不暴露细节）。
+    #[error("internal")]
+    Internal,
     #[error(transparent)]
     Db(#[from] sqlx::Error),
     #[error(transparent)]
@@ -101,23 +108,26 @@ impl ApiError {
             ApiError::PhoneExists => "phone_exists",
             ApiError::AccountNotFound => "account_not_found",
             ApiError::InvalidPhone => "invalid_phone",
-            ApiError::InvalidCode => "invalid_code",
+            ApiError::InvalidPassword => "invalid_password",
+            ApiError::InvalidCredentials => "invalid_credentials",
             ApiError::NotFound => "not_found",
             ApiError::Forbidden => "forbidden",
             ApiError::InvalidRequest | ApiError::Json(_) | ApiError::Invalid(_) => {
                 "invalid_request"
             }
-            ApiError::Db(_) => "internal",
+            ApiError::Db(_) | ApiError::Internal => "internal",
         }
     }
 
     pub fn status(&self) -> StatusCode {
         match self {
-            ApiError::Unauthorized | ApiError::LikeRequiresLogin => StatusCode::UNAUTHORIZED,
+            ApiError::Unauthorized | ApiError::LikeRequiresLogin | ApiError::InvalidCredentials => {
+                StatusCode::UNAUTHORIZED
+            }
             ApiError::Forbidden => StatusCode::FORBIDDEN,
             ApiError::NotFound | ApiError::AccountNotFound => StatusCode::NOT_FOUND,
             ApiError::InvalidPhone
-            | ApiError::InvalidCode
+            | ApiError::InvalidPassword
             | ApiError::InvalidRequest
             | ApiError::CommentEmpty
             | ApiError::CommentTooLong
@@ -134,7 +144,7 @@ impl ApiError {
             ApiError::RateLimited => StatusCode::TOO_MANY_REQUESTS,
             ApiError::UnsupportedMediaType => StatusCode::UNSUPPORTED_MEDIA_TYPE,
             ApiError::PayloadTooLarge => StatusCode::PAYLOAD_TOO_LARGE,
-            ApiError::Db(_) => StatusCode::INTERNAL_SERVER_ERROR,
+            ApiError::Db(_) | ApiError::Internal => StatusCode::INTERNAL_SERVER_ERROR,
         }
     }
 
@@ -145,7 +155,8 @@ impl ApiError {
             ApiError::CommentEmpty => "评论内容不能为空",
             ApiError::CommentTooLong => "评论最多 200 字",
             ApiError::InvalidPhone => "手机号格式不正确",
-            ApiError::InvalidCode => "验证码不正确",
+            ApiError::InvalidPassword => "密码需 8–64 个字符",
+            ApiError::InvalidCredentials => "手机号或密码不正确",
             ApiError::NotFound => "资源不存在",
             ApiError::Forbidden => "没有操作权限",
             ApiError::NicknameTaken => "昵称已被占用",
@@ -163,7 +174,7 @@ impl ApiError {
             ApiError::NotPublished => "作品当前不是已发布状态",
             ApiError::InvalidRequest | ApiError::Json(_) => "请求参数不合法",
             ApiError::Invalid(message) => message,
-            ApiError::Db(_) => "服务器内部错误",
+            ApiError::Db(_) | ApiError::Internal => "服务器内部错误",
         }
     }
 }

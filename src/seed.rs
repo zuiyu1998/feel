@@ -7,6 +7,9 @@ use crate::works::{WorkKind, WorkStatus};
 
 pub const COMMUNITY_ID: &str = "c1";
 
+/// 演示账号（u1–u4）的统一登录密码（开发演示用，见 README）。
+pub const DEMO_PASSWORD: &str = "feel-demo-123456";
+
 struct DemoUser {
     id: &'static str,
     nickname: &'static str,
@@ -421,10 +424,14 @@ pub async fn demo_dataset(pool: &PgPool) -> Result<(), sqlx::Error> {
         .execute(&mut *tx)
         .await?;
     }
+    let demo_password_hash = crate::auth::password::hash_password(DEMO_PASSWORD)
+        .map_err(|error| sqlx::Error::Protocol(error.to_string()))?;
+
     for user in DEMO_USERS {
         sqlx::query(
-            "INSERT INTO users (id, nickname, initial, avatar_color, community_id, last_active_at) \
-             VALUES ($1, $2, $3, $4, $5, $6) ON CONFLICT (id) DO NOTHING",
+            "INSERT INTO users (id, nickname, initial, avatar_color, community_id, last_active_at, \
+                                password_hash) \
+             VALUES ($1, $2, $3, $4, $5, $6, $7) ON CONFLICT (id) DO NOTHING",
         )
         .bind(user.id)
         .bind(user.nickname)
@@ -432,6 +439,7 @@ pub async fn demo_dataset(pool: &PgPool) -> Result<(), sqlx::Error> {
         .bind(user.color)
         .bind(COMMUNITY_ID)
         .bind(now - user.last_active_ago)
+        .bind(&demo_password_hash)
         .execute(&mut *tx)
         .await?;
 

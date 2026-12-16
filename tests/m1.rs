@@ -76,7 +76,9 @@ async fn register_creates_user_and_logs_in() {
         "POST",
         "/api/v1/auth/register",
         None,
-        Some(json!({ "phone": "13800001234", "nickname": "用户1234" })),
+        Some(
+            json!({ "phone": "13800001234", "nickname": "用户1234", "password": common::PASSWORD }),
+        ),
     )
     .await;
 
@@ -111,7 +113,7 @@ async fn register_creates_user_and_logs_in() {
         "POST",
         "/api/v1/auth/register",
         None,
-        Some(json!({ "phone": "13800001234", "nickname": "另一个昵称" })),
+        Some(json!({ "phone": "13800001234", "nickname": "另一个昵称", "password": common::PASSWORD })),
     )
     .await;
     assert_eq!(status, StatusCode::CONFLICT);
@@ -122,7 +124,9 @@ async fn register_creates_user_and_logs_in() {
         "POST",
         "/api/v1/auth/register",
         None,
-        Some(json!({ "phone": "13900001234", "nickname": "用户1234" })),
+        Some(
+            json!({ "phone": "13900001234", "nickname": "用户1234", "password": common::PASSWORD }),
+        ),
     )
     .await;
     assert_eq!(status, StatusCode::CONFLICT);
@@ -134,7 +138,7 @@ async fn register_creates_user_and_logs_in() {
         "POST",
         "/api/v1/auth/register",
         None,
-        Some(json!({ "phone": "12345", "nickname": "用户1234" })),
+        Some(json!({ "phone": "12345", "nickname": "用户1234", "password": common::PASSWORD })),
     )
     .await;
     assert_eq!(status, StatusCode::BAD_REQUEST);
@@ -145,7 +149,7 @@ async fn register_creates_user_and_logs_in() {
         "POST",
         "/api/v1/auth/register",
         None,
-        Some(json!({ "phone": "13900001234", "nickname": "短" })),
+        Some(json!({ "phone": "13900001234", "nickname": "短", "password": common::PASSWORD })),
     )
     .await;
     assert_eq!(status, StatusCode::BAD_REQUEST);
@@ -193,7 +197,7 @@ async fn login_requires_valid_phone() {
         "POST",
         "/api/v1/auth/login",
         None,
-        Some(json!({ "phone": "12345" })),
+        Some(json!({ "phone": "12345", "password": common::PASSWORD })),
     )
     .await;
     assert_eq!(status, StatusCode::BAD_REQUEST);
@@ -203,7 +207,7 @@ async fn login_requires_valid_phone() {
 
 #[tokio::test]
 #[serial]
-async fn login_validates_optional_code() {
+async fn login_requires_correct_password() {
     let Some((_pool, app)) = setup(false).await else {
         common::skip_notice();
         return;
@@ -211,23 +215,37 @@ async fn login_validates_optional_code() {
 
     common::register(&app, "13800001234", "用户1234").await;
 
+    // 错误密码 → 401 invalid_credentials
     let (status, body) = send(
         &app,
         "POST",
         "/api/v1/auth/login",
         None,
-        Some(json!({ "phone": "13800001234", "code": "000000" })),
+        Some(json!({ "phone": "13800001234", "password": "wrong-password" })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::UNAUTHORIZED);
+    assert_eq!(body["code"], "invalid_credentials");
+
+    // 缺少密码 → 400 invalid_request
+    let (status, body) = send(
+        &app,
+        "POST",
+        "/api/v1/auth/login",
+        None,
+        Some(json!({ "phone": "13900009999" })),
     )
     .await;
     assert_eq!(status, StatusCode::BAD_REQUEST);
-    assert_eq!(body["code"], "invalid_code");
+    assert_eq!(body["code"], "invalid_request");
 
+    // 正确密码 → 200
     let (status, _body) = send(
         &app,
         "POST",
         "/api/v1/auth/login",
         None,
-        Some(json!({ "phone": "13800001234", "code": "123456" })),
+        Some(json!({ "phone": "13800001234", "password": common::PASSWORD })),
     )
     .await;
     assert_eq!(status, StatusCode::OK);
@@ -266,7 +284,7 @@ async fn login_unknown_phone_is_404() {
         "POST",
         "/api/v1/auth/login",
         None,
-        Some(json!({ "phone": "13800001234" })),
+        Some(json!({ "phone": "13800001234", "password": common::PASSWORD })),
     )
     .await;
     assert_eq!(status, StatusCode::NOT_FOUND);

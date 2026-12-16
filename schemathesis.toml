@@ -1,0 +1,6 @@
+# 契约测试只对未鉴权接口做 fuzz（与 scripts/contract-test.sh / CI 一致）；
+# 已鉴权流程由 Rust 集成测试覆盖。
+# Schemathesis 4.x 默认会探测 /auth/register + /auth/login 自动注册并登录，
+# 开启后会对需要业务语义（文件内容、条件字段、资源存在性）的接口产生 ST202 误报。
+[auth]
+auto-signup = false

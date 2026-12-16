@@ -12,6 +12,8 @@ use crate::api::AppState;
 use crate::error::ApiError;
 use crate::users::{self, UserRow};
 
+pub mod password;
+
 /// 会话 token 的有效期（天），见 system-design.md §5.1。
 pub const DEFAULT_TOKEN_TTL_DAYS: i64 = 30;
 

@@ -316,22 +316,24 @@ where
     }
 }
 
-/// `POST /auth/login`：手机号 + 固定验证码，成功返回会话与 Bearer token（G-14）。
+/// `POST /auth/login`：手机号 + 密码登录，成功返回会话与 Bearer token（契约 v4.8）。
 async fn login(
     State(state): State<AppState>,
     ApiJson(request): ApiJson<LoginRequest>,
 ) -> Result<Json<Session>, ApiError> {
     let phone = auth::normalize_phone(&request.phone)?;
 
-    if let Some(code) = request.code.as_deref()
-        && code.trim() != state.config.sms_mock_code
-    {
-        return Err(ApiError::InvalidCode);
-    }
-
     let mut user = users::find_by_phone(&state.pool, &phone)
         .await?
         .ok_or(ApiError::AccountNotFound)?;
+
+    let stored_hash = users::password_hash_for(&state.pool, &user.id).await?;
+    let valid = stored_hash
+        .as_deref()
+        .is_some_and(|hash| auth::password::verify_password(&request.password, hash));
+    if !valid {
+        return Err(ApiError::InvalidCredentials);
+    }
     if state
         .config
         .operator_phones
@@ -352,13 +354,14 @@ async fn login(
     }))
 }
 
-/// `POST /auth/register`：手机号 + 昵称注册，成功后自动登录（契约 v4.4）。
+/// `POST /auth/register`：手机号 + 昵称 + 密码注册，成功后自动登录（契约 v4.4 / v4.8）。
 async fn register(
     State(state): State<AppState>,
     ApiJson(request): ApiJson<RegisterRequest>,
 ) -> Result<(StatusCode, Json<Session>), ApiError> {
     let phone = auth::normalize_phone(&request.phone)?;
-    let mut user = users::register(&state.pool, &phone, &request.nickname).await?;
+    let password_hash = auth::password::hash_password(&request.password)?;
+    let mut user = users::register(&state.pool, &phone, &request.nickname, &password_hash).await?;
 
     if state
         .config

@@ -151,6 +151,7 @@ CREATE TABLE users (
     nickname_changed_at timestamptz,                          -- NULL = 从未改名
     role                user_role NOT NULL DEFAULT 'member',   -- v4：member / moderator / operator
     deleted_at          timestamptz,                           -- v4.2：注销后软删除
+    password_hash       text,                                  -- v4.8：Argon2id PHC 哈希；NULL=旧无密码账号
     created_at          timestamptz NOT NULL DEFAULT now()
 );
 CREATE UNIQUE INDEX users_nickname_uidx ON users (lower(nickname));
@@ -361,8 +362,8 @@ HTTP 方法 / 路径 → 模块 → 权限（guest 可读 / member 才能写）�
 | 端点 | 模块 | 权限 | 关键逻辑 |
 | --- | --- | --- | --- |
 | `GET /session` | auth | guest | `signedIn` + 用户；无 token 返回 `{signedIn:false,user:null}` |
-| `POST /auth/register` | auth | guest | 手机号 + 昵称注册，成功后自动登录；`409 phone_exists` / `409 nickname_taken`（v4.4） |
-| `POST /auth/login` | auth | guest | 已注册手机号 + `123456`（v1 mock）；未注册 `404 account_not_found`；响应带 `token`（G-14） |
+| `POST /auth/register` | auth | guest | 手机号 + 昵称 + 密码（8–64 字）注册，成功后自动登录；`409 phone_exists` / `409 nickname_taken`；密码哈希存 `users.password_hash`（v4.8） |
+| `POST /auth/login` | auth | guest | 已注册手机号 + 密码；错误密码 `401 invalid_credentials`，未注册 `404 account_not_found`；响应带 `token`（G-14） |
 | `POST /auth/logout` | auth | member | 删除/失效当前 token → `204` |
 | `POST /auth/refresh` | auth | member | 轮换 token：旧 token 立即失效，返回新 `Session`（v4.1） |
 | `GET /me` | users | member | 资料 + `preview` + `wall` + `stats`（A-02） |
@@ -412,6 +413,8 @@ HTTP 方法 / 路径 → 模块 → 权限（guest 可读 / member 才能写）�
 | `unauthorized` | 401 | 写操作缺少/失效 token |
 | `like_requires_login` | 401 | 游客点赞（契约特例，先于通用 401） |
 | `invalid_phone` | 400 | `POST /auth/login` 手机号不匹配 `^1\d{10}$` |
+| `invalid_password` | 400 | `POST /auth/register` 密码不在 8–64 字符内（v4.8） |
+| `invalid_credentials` | 401 | `POST /auth/login` 密码错误或旧账号无 `password_hash`（v4.8） |
 | `nickname_taken` | 409 | `PATCH /me` 唯一索引冲突 |
 | `nickname_locked` | 409 | `PATCH /me` 距 `nickname_changed_at` < 30 天 |
 | `not_found` | 404 | 作品 / 评论 / 徽章 / 用户不存在（含草稿对他人的 404） |
@@ -426,9 +429,11 @@ HTTP 方法 / 路径 → 模块 → 权限（guest 可读 / member 才能写）�
 
 ### 5.1 认证与会话
 
-1. `POST /auth/register`：校验手机号格式与昵称（原样 2–20 字，控制字符替换为空格）→ 手机号 / 昵称唯一性（`409 phone_exists` / `409 nickname_taken`）→ 建用户（`nicknameChangedAt = now()`，即注册即占用 30 天改名额度）→ 签发 token → `201 Session`。
-   `POST /auth/login`：只接受已注册手机号（未注册 `404 account_not_found`），其余同下。
-   历史说明：v1–v4.3 采用「登录自动建号」，v4.4 起改为开放注册。
+1. `POST /auth/register`（契约 v4.8）：校验手机号格式、昵称（原样 2–20 字，控制字符替换为空格）与密码（8–64 字）→ 手机号 / 昵称唯一性（`409 phone_exists` / `409 nickname_taken`）→ 用 Argon2id 生成 PHC 哈希（含随机盐，明文不落库、不写日志）→ 建用户（`nicknameChangedAt = now()`，即注册即占用 30 天改名额度）→ 签发 token → `201 Session`。
+   `POST /auth/login`：只接受已注册手机号（未注册 `404 account_not_found`）；按 `users.password_hash` 校验密码（错误或为空 `401 invalid_credentials`）；校验通过后签发 token，其余同下。
+   密码哈希：release 用 Argon2 默认参数（Argon2id，19 MiB / 2 轮）；debug/test 构建用低成本参数加快测试；校验时参数取自存储的 PHC 字符串。
+   演示账号：种子用户 u1–u4（手机号 13800000001–13800000004）统一密码 `feel-demo-123456`（`seed::DEMO_PASSWORD`），仅开发演示用。
+   历史说明：v1–v4.3 采用「登录自动建号 + 固定验证码」，v4.4 起改为开放注册，v4.8 起改为密码注册/登录。
 2. 提取器 `MaybeUser`：读 `Authorization: Bearer`，查 `session_tokens`（`token_hash`，校验 `expires_at`），更新 `last_used_at`，注入 `CurrentUser`；`AuthUser` 在缺失时返回 401。
 3. `GET /session`：有有效 token 返回用户，否则 `{signedIn:false, user:null}`。
 4. `POST /auth/logout`：删除当前 token 行 → `204`。
@@ -663,7 +668,6 @@ POST /works/{id}/publish  → draft → published，写 published_at；重复发
 | `ENABLE_DEV_API` | `true`（开发）/ `false`（生产） | 是否挂载 `/dev/*` |
 | `ENABLE_SCHEDULER` | `true` | 关闭后只跑 HTTP（多副本时仅一个副本开） |
 | `BADGE_DISPATCH_AT` | `03:00` | T+1 派发时刻（UTC） |
-| `SMS_MOCK_CODE` | `123456` | v1 固定验证码，v1.1 接真实短信 |
 | `TOKEN_TTL_DAYS` | `30` | 会话 token 有效期（天） |
 | `RUST_LOG` | `info,feel=debug` | 日志级别 |
 | `MEDIA_DIR` | `./data/media` | 上传图片存放目录 |
@@ -745,6 +749,8 @@ UV 的「天」按 `UV_DAY_TZ` 归日（默认 UTC，例如 `+08:00`），与 T+
 - **v4.7.0**（契约子模块 `cfcfff6`）：问答——`Work.kind` 增加 `question` / `answer`、`questionId` 关联、
   `GET /works/{id}/answers` 回答列表、删除问题级联软删除回答；迁移 `0006`（枚举值）与 `0007`（`question_id`）。
 - **v4.7.1**（契约子模块 `e3c79ec`）：`GET /works/{id}/answers` 补 `security: []`；存储按方案 B 重构（迁移 `0008`：`works` 基表 + `work_videos` / `work_answers` 扩展表，复合外键保证扩展行与 `kind` 一致），对外契约不变。
+- **v4.8.0**（契约子模块 `3ec3aa6`）：密码注册与密码登录——`POST /auth/register` 增加 `password`（8–64 字，Argon2id 哈希存 `users.password_hash`，迁移 `0009`）、`POST /auth/login` 改为 `{phone, password}`；错误密码 `401 invalid_credentials`；移除 `SMS_MOCK_CODE`；演示账号密码 `feel-demo-123456`。
+- **v4.8.1**（契约子模块 `bd3138a`）：`PATCH /me` `avatarColor` 声明 8 色枚举；新增 `schemathesis.toml` 关闭契约测试自动注册/登录。
 
 ## 12. 契约缺口与待决问题
 

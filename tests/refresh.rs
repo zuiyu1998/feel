@@ -24,7 +24,7 @@ async fn login(app: &axum::Router, phone: &str) -> Value {
         "POST",
         "/api/v1/auth/register",
         None,
-        Some(json!({ "phone": phone, "nickname": format!("测试用户{suffix}") })),
+        Some(json!({ "phone": phone, "nickname": format!("测试用户{suffix}"), "password": common::PASSWORD })),
     )
     .await;
     if status == StatusCode::CREATED {
@@ -35,7 +35,7 @@ async fn login(app: &axum::Router, phone: &str) -> Value {
         "POST",
         "/api/v1/auth/login",
         None,
-        Some(json!({ "phone": phone })),
+        Some(json!({ "phone": phone, "password": common::PASSWORD })),
     )
     .await;
     assert_eq!(status, StatusCode::OK, "登录失败: {body}");

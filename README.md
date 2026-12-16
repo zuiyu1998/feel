@@ -4,14 +4,14 @@ Feel 社区服务端（Rust）。接口以 [docs/feel-contracts](docs/feel-contr
 
 ## 当前进度
 
-M1–M6 + P0/P1 + v2 至 v4.7 已完成：契约 v4.7 的 39 个路径 / 45 个操作全部实现（含问答、RBAC 权限、开放注册、文章上传与导入封面）。
+M1–M6 + P0/P1 + v2 至 v4.8 已完成：契约 v4.8 的 39 个路径 / 45 个操作全部实现（含问答、RBAC 权限、密码注册/登录、文章上传与导入封面）。
 
 | 端点 | 说明 |
 | --- | --- |
 | `GET /healthz` | 运维健康检查（不在契约内），DB 不通返回 503 |
 | `GET /api/v1/session` | 当前会话：`{ signedIn, user }`，游客可读 |
-| `POST /api/v1/auth/register` | 手机号 + 昵称注册，成功即登录；手机号/昵称重复 409（v4.4） |
-| `POST /api/v1/auth/login` | 已注册手机号登录（固定验证码 `123456`）；未注册 404 `account_not_found` |
+| `POST /api/v1/auth/register` | 手机号 + 昵称 + 密码（8–64 字）注册，成功即登录；重复 409、弱密码 400 `invalid_password`（v4.8） |
+| `POST /api/v1/auth/login` | 手机号 + 密码登录；密码错误 401 `invalid_credentials`，未注册 404 `account_not_found`（v4.8） |
 | `POST /api/v1/auth/logout` | 使当前 Bearer token 失效，返回 204 |
 | `POST /api/v1/auth/refresh` | 轮换 token：旧 token 立即失效，返回新 `Session`（含新 `token`） |
 | `DELETE /api/v1/me` | 注销账号：匿名化资料、失效全部会话、隐藏作品；手机号可重新注册 |
@@ -68,7 +68,6 @@ M1–M6 + P0/P1 + v2 至 v4.7 已完成：契约 v4.7 的 39 个路径 / 45 个�
 | --- | --- | --- | --- |
 | `DATABASE_URL` | ✅ | — | `postgres://user:pass@host:5432/feel` |
 | `BIND_ADDR` | | `0.0.0.0:8080` | 监听地址 |
-| `SMS_MOCK_CODE` | | `123456` | v1 固定验证码 |
 | `TOKEN_TTL_DAYS` | | `30` | 会话 token 有效期 |
 | `ENABLE_SCHEDULER` | | `true` | 是否启用进程内 T+1 派发任务 |
 | `BADGE_DISPATCH_AT` | | `03:00` | T+1 派发时刻（UTC，`HH:MM`） |
@@ -109,7 +108,7 @@ cargo run -- seed
 curl http://127.0.0.1:8080/healthz
 curl http://127.0.0.1:8080/api/v1/community/works/recommended
 curl -X POST http://127.0.0.1:8080/api/v1/auth/login \
-  -H 'Content-Type: application/json' -d '{"phone":"13800000001"}'
+  -H 'Content-Type: application/json' -d '{"phone":"13800000001","password":"feel-demo-123456"}'
 curl http://127.0.0.1:8080/api/v1/works/a1
 curl -X POST http://127.0.0.1:8080/api/v1/works/a1/views -H 'Authorization: Bearer <token>'
 ```
@@ -167,11 +166,11 @@ cargo test
 
 未设置 `TEST_DATABASE_URL` 时集成测试打印提示并跳过。
 
-当前：37 个单元测试 + 112 个集成测试（`tests/m1.rs`~`m6.rs`、`publish.rs`、`p1.rs`、`v2.rs`、`v3.rs`、`v4.rs`、`refresh.rs`、`account_delete.rs`、`media.rs`、`rbac.rs`、`qa.rs`、`storage.rs`），`cargo clippy --all-targets` 无告警。
+当前：40 个单元测试 + 116 个集成测试（`tests/m1.rs`~`m6.rs`、`publish.rs`、`p1.rs`、`v2.rs`、`v3.rs`、`v4.rs`、`refresh.rs`、`account_delete.rs`、`media.rs`、`rbac.rs`、`qa.rs`、`storage.rs`、`password.rs`），`cargo clippy --all-targets` 无告警。
 
 ## 契约测试（schemathesis）
 
-契约子模块 `docs/feel-contracts` 包含 v4.7.1（commit `e3c79ec`），直接对仓库里的 `openapi.yaml` 跑：
+契约子模块 `docs/feel-contracts` 包含 v4.8.1（commit `bd3138a`），直接对仓库里的 `openapi.yaml` 跑：
 
 ```sh
 cargo run -- seed
@@ -232,6 +231,7 @@ tests/media.rs     # 图片上传/读取、Markdown 导入、封面引用上传�
 tests/rbac.rs      # 角色权限映射、用户列表、权限即时生效
 tests/qa.rs        # 问答（question/answer 作品、questionId、回答列表与级联删除）
 tests/storage.rs   # 方案 B 存储约束（扩展表与 kind 一致、时长>0、回答指向问题）
+tests/password.rs  # 密码注册/登录（Argon2id 哈希、密码规则、演示账号）
 Dockerfile         # 多阶段构建（依赖层缓存、非 root、健康检查）
 compose.yaml       # app + postgres 一键部署
 scripts/           # 契约测试入口（sh / ps1）

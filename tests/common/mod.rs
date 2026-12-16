@@ -49,7 +49,6 @@ pub async fn setup(with_seed: bool) -> Option<(PgPool, Router)> {
         database_url: url,
         bind_addr: "127.0.0.1:0".parse().unwrap(),
         enable_dev_api: true,
-        sms_mock_code: "123456".to_owned(),
         token_ttl_days: 30,
         enable_scheduler: false,
         badge_dispatch_at: (3, 0),
@@ -99,6 +98,9 @@ pub async fn send(
     (status, value)
 }
 
+/// 测试统一密码（与种子演示账号一致）。
+pub const PASSWORD: &str = feel::seed::DEMO_PASSWORD;
+
 /// 注册新用户，返回 (user_id, token)。
 pub async fn register(app: &Router, phone: &str, nickname: &str) -> (String, String) {
     let (status, body) = send(
@@ -106,7 +108,7 @@ pub async fn register(app: &Router, phone: &str, nickname: &str) -> (String, Str
         "POST",
         "/api/v1/auth/register",
         None,
-        Some(json!({ "phone": phone, "nickname": nickname })),
+        Some(json!({ "phone": phone, "nickname": nickname, "password": PASSWORD })),
     )
     .await;
     assert_eq!(status, StatusCode::CREATED, "注册失败: {body}");
@@ -123,7 +125,7 @@ pub async fn login(app: &Router, phone: &str) -> (String, String) {
         "POST",
         "/api/v1/auth/login",
         None,
-        Some(json!({ "phone": phone })),
+        Some(json!({ "phone": phone, "password": PASSWORD })),
     )
     .await;
     if status == StatusCode::NOT_FOUND {

@@ -62,15 +62,15 @@ pub struct Session {
 pub struct RegisterRequest {
     pub phone: String,
     pub nickname: String,
+    pub password: String,
 }
 
-/// `POST /auth/login` 请求体。契约只强制 `phone`；`code` 是 G-14 的补充字段。
+/// `POST /auth/login` 请求体（契约 v4.8：手机号 + 密码）。
 #[derive(Debug, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct LoginRequest {
     pub phone: String,
-    #[serde(default)]
-    pub code: Option<String>,
+    pub password: String,
 }
 
 /// `#/components/schemas/Media`（契约 v4.3）

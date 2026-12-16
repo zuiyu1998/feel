@@ -35,7 +35,6 @@ services:
       DATABASE_URL: postgres://${POSTGRES_USER:-feel}:${POSTGRES_PASSWORD:-feel-local-password}@db:5432/${POSTGRES_DB:-feel}
       BIND_ADDR: 0.0.0.0:8080
       RUST_LOG: ${RUST_LOG:-info,feel=info}
-      SMS_MOCK_CODE: ${SMS_MOCK_CODE:-123456}
       TOKEN_TTL_DAYS: ${TOKEN_TTL_DAYS:-30}
       ENABLE_DEV_API: ${ENABLE_DEV_API:-false}
       OPERATOR_PHONES: ${OPERATOR_PHONES:-}

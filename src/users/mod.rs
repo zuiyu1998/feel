@@ -307,8 +307,25 @@ pub fn validate_nickname(value: &str) -> Result<String, ApiError> {
         .collect())
 }
 
-/// 注册新用户（契约 v4.4）：手机号 + 昵称都唯一，成功后由调用方签发 token。
-pub async fn register(pool: &PgPool, phone: &str, nickname: &str) -> Result<UserRow, ApiError> {
+/// 查询用户的密码哈希（旧的无密码账号为 `None`）。
+pub async fn password_hash_for(
+    pool: &PgPool,
+    user_id: &str,
+) -> Result<Option<String>, sqlx::Error> {
+    sqlx::query_scalar("SELECT password_hash FROM users WHERE id = $1")
+        .bind(user_id)
+        .fetch_optional(pool)
+        .await
+        .map(Option::flatten)
+}
+
+/// 注册新用户（契约 v4.4 / v4.8）：手机号 + 昵称唯一，保存密码哈希，成功后由调用方签发 token。
+pub async fn register(
+    pool: &PgPool,
+    phone: &str,
+    nickname: &str,
+    password_hash: &str,
+) -> Result<UserRow, ApiError> {
     let nickname = validate_nickname(nickname)?;
     let initial = initial_of(&nickname);
     let avatar_color = avatar_color_for(phone);
@@ -327,14 +344,15 @@ pub async fn register(pool: &PgPool, phone: &str, nickname: &str) -> Result<User
 
     let inserted = sqlx::query(
         "INSERT INTO users (id, nickname, initial, avatar_color, community_id, \
-                            nickname_changed_at) \
-         VALUES ($1, $2, $3, $4, $5, now())",
+                            nickname_changed_at, password_hash) \
+         VALUES ($1, $2, $3, $4, $5, now(), $6)",
     )
     .bind(&id)
     .bind(&nickname)
     .bind(&initial)
     .bind(&avatar_color)
     .bind(DEFAULT_COMMUNITY_ID)
+    .bind(password_hash)
     .execute(&mut *tx)
     .await;
 

@@ -35,7 +35,9 @@ async fn session_exposes_role_permissions() {
         "POST",
         "/api/v1/auth/register",
         None,
-        Some(json!({ "phone": "13800008888", "nickname": "普通成员" })),
+        Some(
+            json!({ "phone": "13800008888", "nickname": "普通成员", "password": common::PASSWORD }),
+        ),
     )
     .await;
     assert_eq!(status, StatusCode::CREATED);
@@ -47,7 +49,7 @@ async fn session_exposes_role_permissions() {
         "POST",
         "/api/v1/auth/login",
         None,
-        Some(json!({ "phone": "13800000002" })),
+        Some(json!({ "phone": "13800000002", "password": common::PASSWORD })),
     )
     .await;
     assert_eq!(
@@ -62,7 +64,7 @@ async fn session_exposes_role_permissions() {
         "POST",
         "/api/v1/auth/login",
         None,
-        Some(json!({ "phone": "13800000001" })),
+        Some(json!({ "phone": "13800000001", "password": common::PASSWORD })),
     )
     .await;
     assert_eq!(

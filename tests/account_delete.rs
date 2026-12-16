@@ -72,7 +72,7 @@ async fn delete_anonymizes_user_and_hides_works() {
         "POST",
         "/api/v1/auth/login",
         None,
-        Some(json!({ "phone": "13800000004" })),
+        Some(json!({ "phone": "13800000004", "password": common::PASSWORD })),
     )
     .await;
     assert_eq!(status, StatusCode::NOT_FOUND);
@@ -83,7 +83,9 @@ async fn delete_anonymizes_user_and_hides_works() {
         "POST",
         "/api/v1/auth/register",
         None,
-        Some(json!({ "phone": "13800000004", "nickname": "用户0004" })),
+        Some(
+            json!({ "phone": "13800000004", "nickname": "用户0004", "password": common::PASSWORD }),
+        ),
     )
     .await;
     assert_eq!(status, StatusCode::CREATED, "{new_session}");
