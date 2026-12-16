@@ -11,6 +11,11 @@ set -euo pipefail
 
 SPEC="${CONTRACT_SPEC:-docs/feel-contracts/openapi.yaml}"
 BASE_URL="${CONTRACT_BASE_URL:-http://127.0.0.1:8080/api/v1}"
-EXAMPLES="${CONTRACT_EXAMPLES:-15}"
+EXAMPLES="${CONTRACT_EXAMPLES:-10}"
 
-schemathesis run "$SPEC" -u "$BASE_URL" -n "$EXAMPLES" --phases fuzzing -w 1
+SEEDS="${CONTRACT_SEEDS:-12345 777 42}"
+
+for seed in $SEEDS; do
+  echo "== schemathesis seed=$seed =="
+  schemathesis run "$SPEC" -u "$BASE_URL" -n "$EXAMPLES" --phases fuzzing --seed "$seed" -w 1
+done
