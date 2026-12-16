@@ -489,6 +489,19 @@ pub enum ReportStatus {
     Dismissed,
 }
 
+/// `#/components/schemas/ReportTarget`（契约 v5.3）
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ReportTarget {
+    #[serde(rename = "type")]
+    pub target_type: String,
+    pub work_id: Option<String>,
+    pub work_title: Option<String>,
+    pub author_id: Option<String>,
+    pub body: Option<String>,
+    pub excerpt: Option<String>,
+}
+
 /// `#/components/schemas/Report`
 #[derive(Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -504,6 +517,7 @@ pub struct Report {
     #[serde(with = "ts::option")]
     pub reviewed_at: Option<OffsetDateTime>,
     pub note: Option<String>,
+    pub target: Option<ReportTarget>,
 }
 
 /// `POST /moderation/reports/{id}/resolve` 请求体。

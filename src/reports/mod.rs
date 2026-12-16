@@ -1,9 +1,11 @@
 //! 举报：创建（评论）、运营列表、处理（契约 v3.0）。
 
+use std::collections::HashMap;
+
 use sqlx::{FromRow, PgPool};
 use time::OffsetDateTime;
 
-use crate::api::dto::{Report, ReportStatus};
+use crate::api::dto::{Report, ReportStatus, ReportTarget};
 use crate::error::ApiError;
 
 pub const MAX_REASON_CHARS: usize = 200;
@@ -24,20 +26,104 @@ pub struct ReportRow {
     pub note: Option<String>,
 }
 
-impl From<ReportRow> for Report {
-    fn from(row: ReportRow) -> Self {
-        Self {
-            id: row.id,
-            community_id: row.community_id,
-            target_type: row.target_type,
-            target_id: row.target_id,
-            reason: row.reason,
-            status: row.status,
-            created_at: row.created_at,
-            reviewed_at: row.reviewed_at,
-            note: row.note,
-        }
+#[derive(Debug, Clone, FromRow)]
+struct WorkTargetRow {
+    id: String,
+    title: String,
+    body: String,
+    author_id: String,
+}
+
+#[derive(Debug, Clone, FromRow)]
+struct CommentTargetRow {
+    id: String,
+    work_id: String,
+    body: String,
+    author_id: String,
+    work_title: Option<String>,
+}
+
+/// 为举报补充目标摘要（作品标题/摘要/作者；评论正文/所属作品/作者）。
+pub async fn hydrate(pool: &PgPool, rows: Vec<ReportRow>) -> Result<Vec<Report>, sqlx::Error> {
+    if rows.is_empty() {
+        return Ok(Vec::new());
     }
+    let work_ids: Vec<String> = rows
+        .iter()
+        .filter(|row| row.target_type == "work")
+        .map(|row| row.target_id.clone())
+        .collect();
+    let comment_ids: Vec<String> = rows
+        .iter()
+        .filter(|row| row.target_type == "comment")
+        .map(|row| row.target_id.clone())
+        .collect();
+    let works: HashMap<String, WorkTargetRow> = if work_ids.is_empty() {
+        HashMap::new()
+    } else {
+        sqlx::query_as::<_, WorkTargetRow>(
+            "SELECT id, title, body, author_id FROM works WHERE id = ANY($1)",
+        )
+        .bind(&work_ids)
+        .fetch_all(pool)
+        .await?
+        .into_iter()
+        .map(|row| (row.id.clone(), row))
+        .collect()
+    };
+    let comments: HashMap<String, CommentTargetRow> = if comment_ids.is_empty() {
+        HashMap::new()
+    } else {
+        sqlx::query_as::<_, CommentTargetRow>(
+            "SELECT c.id, c.work_id, c.body, c.author_id, w.title AS work_title \
+             FROM comments c LEFT JOIN works w ON w.id = c.work_id WHERE c.id = ANY($1)",
+        )
+        .bind(&comment_ids)
+        .fetch_all(pool)
+        .await?
+        .into_iter()
+        .map(|row| (row.id.clone(), row))
+        .collect()
+    };
+
+    Ok(rows
+        .into_iter()
+        .map(|row| {
+            let target = if row.target_type == "work" {
+                works.get(&row.target_id).map(|work| ReportTarget {
+                    target_type: "work".to_owned(),
+                    work_id: Some(work.id.clone()),
+                    work_title: Some(work.title.clone()),
+                    author_id: Some(work.author_id.clone()),
+                    body: None,
+                    excerpt: Some(crate::works::excerpt(&work.body)),
+                })
+            } else if row.target_type == "comment" {
+                comments.get(&row.target_id).map(|comment| ReportTarget {
+                    target_type: "comment".to_owned(),
+                    work_id: Some(comment.work_id.clone()),
+                    work_title: comment.work_title.clone(),
+                    author_id: Some(comment.author_id.clone()),
+                    body: Some(comment.body.clone()),
+                    excerpt: None,
+                })
+            } else {
+                None
+            };
+            Report {
+                id: row.id,
+                community_id: row.community_id,
+                target_type: row.target_type,
+                target_id: row.target_id,
+                reason: row.reason,
+                status: row.status,
+                created_at: row.created_at,
+                reviewed_at: row.reviewed_at,
+                note: row.note,
+                target,
+            }
+        })
+        .collect())
 }
 
 /// 举报评论：同一用户对同一评论只允许一条 pending（409 already_reported）。
@@ -77,7 +163,8 @@ pub async fn create_comment_report(
     }
 
     let row = find(pool, &id).await?.ok_or(ApiError::NotFound)?;
-    Ok(row.into())
+    let mut reports = hydrate(pool, vec![row]).await?;
+    reports.pop().ok_or(ApiError::NotFound)
 }
 
 /// 举报作品（契约 v4.0）：同一用户对同一作品只允许一条 pending。
@@ -113,7 +200,8 @@ pub async fn create_work_report(
     }
 
     let row = find(pool, &id).await?.ok_or(ApiError::NotFound)?;
-    Ok(row.into())
+    let mut reports = hydrate(pool, vec![row]).await?;
+    reports.pop().ok_or(ApiError::NotFound)
 }
 
 /// 运营列表：按状态过滤，创建时间倒序（keyset 分页）。
@@ -230,7 +318,8 @@ pub async fn resolve(
 
     tx.commit().await?;
     let row = find(pool, report_id).await?.ok_or(ApiError::NotFound)?;
-    Ok(row.into())
+    let mut reports = hydrate(pool, vec![row]).await?;
+    reports.pop().ok_or(ApiError::NotFound)
 }
 
 async fn find(pool: &PgPool, id: &str) -> Result<Option<ReportRow>, sqlx::Error> {

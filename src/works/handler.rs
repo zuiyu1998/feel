@@ -275,6 +275,7 @@ async fn list_community_works(
     state: &AppState,
     community_id: &str,
     kind: Option<works::WorkKind>,
+    query: Option<&str>,
     feed: WorksFeed,
     page: &PageQuery,
 ) -> Result<Json<Vec<WorkSummary>>, ApiError> {
@@ -293,6 +294,7 @@ async fn list_community_works(
                 &state.pool,
                 community_id,
                 kind,
+                query,
                 limit,
                 before.as_ref().map(|(at, id)| (at, id.as_str())),
             )
@@ -320,6 +322,7 @@ async fn list_community_works(
                 community_id,
                 pin_kind,
                 kind,
+                query,
                 limit,
                 before.as_ref().map(|(at, id)| (at, id.as_str())),
             )
@@ -336,7 +339,7 @@ pub async fn community_works(
     query: PageQuery,
 ) -> Result<Json<Vec<WorkSummary>>, ApiError> {
     let community_id = primary_community(&user);
-    list_community_works(&state, &community_id, None, WorksFeed::Latest, &query).await
+    list_community_works(&state, &community_id, None, None, WorksFeed::Latest, &query).await
 }
 
 /// `GET /communities/{id}/works?kind=&limit=&cursor=`：社区已发布作品（契约 v5.0）。
@@ -361,8 +364,26 @@ pub async fn community_works_by_id(
         },
         _ => WorksFeed::Latest,
     };
+    let q = match query_value(&pairs, "q") {
+        Some(Some(value)) => {
+            if value.chars().count() > 50 {
+                return Err(ApiError::Invalid("q 最多 50 个字符"));
+            }
+            if value.chars().any(char::is_control) {
+                None
+            } else {
+                let value = value.trim();
+                if value.is_empty() {
+                    None
+                } else {
+                    Some(value.to_owned())
+                }
+            }
+        }
+        _ => None,
+    };
     let page = page_from_pairs(&pairs)?;
-    list_community_works(&state, &id, kind, feed, &page).await
+    list_community_works(&state, &id, kind, q.as_deref(), feed, &page).await
 }
 
 /// `GET /works/{id}/answers`：问题的已发布回答（keyset 分页，契约 v4.7）。

@@ -474,3 +474,65 @@ pub async fn unban_member(
     communities::unban_member(&state.pool, &community_id, &actor, &user_id).await?;
     Ok(StatusCode::NO_CONTENT)
 }
+
+async fn view_with_announcement(
+    state: &AppState,
+    id: &str,
+    row: communities::CommunityViewRow,
+) -> Result<Json<Community>, ApiError> {
+    let mut community: Community = row.into();
+    community.latest_announcement = communities::latest_announcement(&state.pool, id)
+        .await?
+        .map(Into::into);
+    Ok(Json(community))
+}
+
+/// `POST /communities/{id}/archive`：归档社区（只读）。
+pub async fn archive(
+    State(state): State<AppState>,
+    AuthUser(actor): AuthUser,
+    PathId(id): PathId,
+) -> Result<Json<Community>, ApiError> {
+    let row = communities::set_archived(&state.pool, &id, &actor, true).await?;
+    view_with_announcement(&state, &id, row).await
+}
+
+/// `POST /communities/{id}/unarchive`：取消归档。
+pub async fn unarchive(
+    State(state): State<AppState>,
+    AuthUser(actor): AuthUser,
+    PathId(id): PathId,
+) -> Result<Json<Community>, ApiError> {
+    let row = communities::set_archived(&state.pool, &id, &actor, false).await?;
+    view_with_announcement(&state, &id, row).await
+}
+
+/// `GET /communities/{id}/bans?limit=&cursor=`：封禁/禁言列表。
+pub async fn list_bans(
+    State(state): State<AppState>,
+    AuthUser(actor): AuthUser,
+    PathId(id): PathId,
+    query: PageQuery,
+) -> Result<Json<Vec<CommunitySanction>>, ApiError> {
+    communities::ensure_bans_viewer(&state.pool, &id, &actor).await?;
+    let limit = query
+        .limit(Some(communities::MEMBERS_LIMIT))?
+        .unwrap_or(communities::MEMBERS_LIMIT);
+    let before = match query.cursor_id() {
+        Some(cursor) => match communities::sanction_cursor_time(&state.pool, &id, cursor).await? {
+            Some(at) => Some((at, cursor.to_owned())),
+            None => return Ok(Json(Vec::new())),
+        },
+        None => None,
+    };
+    let rows = communities::list_bans(
+        &state.pool,
+        &id,
+        limit,
+        before.as_ref().map(|(at, id)| (*at, id.as_str())),
+    )
+    .await?;
+    Ok(Json(
+        rows.into_iter().map(CommunitySanction::from).collect(),
+    ))
+}

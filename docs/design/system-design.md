@@ -448,6 +448,8 @@ HTTP 方法 / 路径 → 模块 → 权限（guest 可读 / member 才能写）�
 | `GET /communities/{id}` | communities | guest | 社区详情：资料 + 成员数 + 已发布内容数 + `joined`/`myRole` + `latestAnnouncement`（v5.0/v5.1） |
 | `PATCH /communities/{id}` | communities | owner/admin/operator | 编辑名称/简介/头像色/规则；重名 409 `community_name_taken`（v5.1） |
 | `GET /communities/{id}/stats` | communities | guest | 社区统计：成员/作品/阅读/收藏/点赞/评论/7 日新增（v5.2） |
+| `POST /communities/{id}/archive` | communities | owner/admin/operator | 归档社区（status=archived），归档后只读（v5.3） |
+| `POST /communities/{id}/unarchive` | communities | owner/admin/operator | 取消归档（status=active）（v5.3） |
 | `GET /communities/{id}/members` | communities | guest | `last_active_at DESC, id DESC`，`role` 筛选、`q` 昵称搜索、keyset 分页（v5.0） |
 | `POST /communities/{id}/join` | communities | member | 幂等加入（成员），返回 `CommunityMembership`（v5.0） |
 | `DELETE /communities/{id}/join` | communities | member | 退出：owner 409 `owner_cannot_leave`；退出主社区切换主社区，否则 409 `home_community_locked`（v5.0） |
@@ -458,8 +460,9 @@ HTTP 方法 / 路径 → 模块 → 权限（guest 可读 / member 才能写）�
 | `POST /communities/{id}/members/{userId}/mute` | communities | owner/admin/moderator/operator | 禁言 1–2592000 秒；moderator 仅可禁言 member，admin 不能禁言 admin；返回 `CommunitySanction`（v5.2） |
 | `DELETE /communities/{id}/members/{userId}/mute` | communities | owner/admin/moderator/operator | 解除禁言（v5.2） |
 | `POST /communities/{id}/bans` | communities | owner/admin/operator | 封禁成员（移出社区并禁止再加入，主社区无其他社区则 409）；返回 `CommunitySanction`（v5.2） |
+| `GET /communities/{id}/bans` | communities | owner/admin/moderator/operator | 封禁/禁言列表（创建时间倒序 keyset 分页）`CommunitySanction[]`（v5.3） |
 | `DELETE /communities/{id}/bans/{userId}` | communities | owner/admin/operator | 解除封禁（v5.2） |
-| `GET /communities/{id}/works` | communities | guest | 社区作品，`?kind=` 类型筛选、`?feed=latest|pinned|featured` + keyset 分页；未知社区 404（v5.0/v5.1） |
+| `GET /communities/{id}/works` | communities | guest | 社区作品，`?kind=` 类型筛选、`?feed=latest|pinned|featured`、`?q=` 标题/正文搜索 + keyset 分页；未知社区 404（v5.0/v5.1/v5.3） |
 | `GET /communities/{id}/announcements` | communities | guest | 公告列表（创建时间倒序，keyset 分页）（v5.1） |
 | `POST /communities/{id}/announcements` | communities | owner/admin/operator | 发布公告（标题 1–100、正文 ≤2000、`pinned`）（v5.1） |
 | `PATCH /communities/{id}/announcements/{announcementId}` | communities | owner/admin/operator | 编辑公告（部分字段）（v5.1） |
@@ -490,7 +493,7 @@ HTTP 方法 / 路径 → 模块 → 权限（guest 可读 / member 才能写）�
 | `GET /media/{id}` | media | guest | 公开读取图片，`Cache-Control: immutable`（v4.3） |
 | `POST /works/{id}/unpublish` | works | member | published → draft，`publishedAt` 置空；非已发布 `409 not_published`（v3） |
 | `DELETE /works/{id}` | works | member | 软删除，之后任何读取 404（v3） |
-| `GET /moderation/reports` | reports | 平台 moderator/operator 或社区 owner/admin/moderator | 举报列表（含 `communityId`，`?status=&communityId=&limit=&cursor=`）；社区角色仅可见其管理的社区（v3/v5.1） |
+| `GET /moderation/reports` | reports | 平台 moderator/operator 或社区 owner/admin/moderator | 举报列表（含 `communityId` 与 `target` 目标摘要，`?status=&communityId=&limit=&cursor=`）；社区角色仅可见其管理的社区（v3/v5.1/v5.3） |
 | `POST /moderation/reports/{id}/resolve` | reports | 平台 moderator/operator 或社区 owner/admin/moderator | `dismiss` / `delete_comment` / `delete_work`；按举报所属社区鉴权；重复处理 `409 already_resolved`（v3/v4/v5.1） |
 | `GET /moderation/users` | moderation | operator | 用户列表，`?role=&limit=&cursor=`（v4.6） |
 | `PATCH /moderation/users/{id}/role` | moderation | operator | 修改角色，不能改自己（v4） |
@@ -522,6 +525,7 @@ HTTP 方法 / 路径 → 模块 → 权限（guest 可读 / member 才能写）�
 | `pin_limit_reached` | 409 | 社区置顶作品已达 3 篇上限（v5.1） |
 | `community_banned` | 403 | 用户已被该社区封禁：重新加入/发帖/导入/评论（v5.2） |
 | `community_muted` | 403 | 用户在该社区被禁言：发帖/导入/评论（v5.2） |
+| `community_archived` | 403 | 社区已归档（只读）：加入/发帖/导入/评论/发布（v5.3） |
 | `nickname_taken` | 409 | `PATCH /me` 唯一索引冲突 |
 | `nickname_locked` | 409 | `PATCH /me` 距 `nickname_changed_at` < 30 天 |
 | `not_found` | 404 | 作品 / 评论 / 徽章 / 用户不存在（含草稿对他人的 404） |
@@ -753,6 +757,22 @@ PATCH /me { nickname, avatarColor }
   仍支持 `limit` / `cursor` keyset 分页；未知社区返回空列表，`communityId` 含控制字符或过长 400。
 - 新增测试 `tests/community_v3.rs`。
 
+### 5.19 社区迭代 4（契约 v5.3）
+
+- 社区归档（无新增迁移，复用 `communities.status`）：
+  - `POST /communities/{id}/archive`、`POST /communities/{id}/unarchive`：社区 owner/admin 或平台 operator；返回更新后的 `Community`（含 `myRole`/`latestAnnouncement`）；
+  - 归档后只读：`POST /community join`、`POST /works`、`POST /works/import`、`POST /works/{id}/comments`、`POST /works/{id}/publish` 返回 `403 community_archived`；
+  - `GET /communities` 仅返回 active 社区；归档社区的详情/成员/作品/推荐/统计/公告仍可读；`/me/communities` 保留并返回 `status=archived`；管理类操作（编辑资料、成员管理、公告/置顶、归档/取消归档）仍允许管理员执行。
+- 处分列表：`GET /communities/{id}/bans?limit=&cursor=`，权限为社区 owner/admin/moderator 或平台 operator（普通成员/被处分者 403，未知社区 404）；
+  按 `created_at DESC, user_id DESC` keyset 分页；返回 `CommunitySanction[]`（含封禁与禁言记录）。
+- 举报目标摘要（响应派生，不改表）：`Report.target: ReportTarget | null`：
+  - 作品举报：`{ type: "work", workId, workTitle, authorId, body: null, excerpt }`（`excerpt` 取作品正文摘要）；
+  - 评论举报：`{ type: "comment", workId, workTitle, authorId, body, excerpt: null }`（`workId/workTitle` 为所属作品）；
+  - 在创建举报、列表、处理举报三处响应中统一由 `reports::hydrate` 批量补齐（按 target_id 批量查 works/comments）。
+- 社区内搜索：`GET /communities/{id}/works` 增加 `?q=`（≤50 字符；控制字符按未传处理；`q` 在 `w.title || ' ' || w.body` 上不区分大小写子串匹配），
+  与 `kind`、`feed=latest|pinned|featured`、`limit`、`cursor` 可组合；旧别名 `/community/works` 不接受 `q`（或忽略）。
+- 新增测试 `tests/community_v4.rs`。
+
 ### 5.13 文章上传（契约 v4.3）
 
 **媒体（图片）**：`POST /media` 接收 multipart `file`，按**文件头**识别 png / jpeg / webp / gif
@@ -835,6 +855,7 @@ POST /works/{id}/publish  → draft → published，写 published_at；重复发
    - 注销 owner 时社区 owner 转给最早加入的其他成员；旧 `/community/*` 保留为兼容别名（deprecated）。
    - v5.1 社区管理权限：社区 owner/admin 可编辑社区、管理公告与置顶/精选；社区 owner/admin/moderator 可查看并处理本社区举报（平台 moderator/operator 仍可处理全部举报）。
    - v5.2 成员与处分：owner/admin/平台 operator 可移除成员（admin 不能移除 admin/owner）、转让 owner、封禁成员（owner/admin/operator）；owner/admin/moderator/平台 operator 可禁言成员（moderator 仅可禁言 member，admin 不能禁言 admin）；被禁言/封禁用户不能在该社区发帖、导入、评论。
+   - v5.3 归档：owner/admin/平台 operator 可归档/取消归档社区；归档后禁止加入、发帖、导入、评论、发布草稿（`403 community_archived`），读取与管理接口保留。
 6. 无跨域需求（同源部署），CORS 默认关闭；如接管理后台再按来源白名单开启。
 
 ## 8. 配置、迁移与运维
@@ -936,6 +957,7 @@ UV 的「天」按 `UV_DAY_TZ` 归日（默认 UTC，例如 `+08:00`），与 T+
 - **v5.0.0**（契约子模块 `3e57b64`）：社区维度——多社区资料与 `community_members`（迁移 `0010`），社区详情/成员/加入退出/我的社区/角色管理，社区作品与推荐按社区隔离（支持 `kind` 筛选），发帖归属社区与回答同社区校验；旧 `/community/*` 标记 deprecated 兼容别名；种子新增社区 `c2` 与演示作品 `b1/b2`。
 - **v5.1.0**（契约子模块 `0cc4038`）：社区迭代 2（迁移 `0011`）——社区列表/创建/编辑（名称唯一、创建上限配置 `MAX_COMMUNITIES_PER_USER`）、公告 CRUD 与社区详情 `latestAnnouncement`、置顶/精选（每社区置顶最多 3 篇）与作品列表 `feed=latest|pinned|featured`、举报归属社区（`Report.communityId`）及社区 owner/admin/moderator 的举报审核范围；新增错误码 `community_name_taken`、`community_limit_reached`、`pin_limit_reached`；新增测试 `tests/community_v2.rs`。
 - **v5.2.0**（契约子模块 `058b4b6`）：社区迭代 3（迁移 `0012`）——移除成员（`DELETE /communities/{id}/members/{userId}`）、转让 owner（`PUT /communities/{id}/owner`）、禁言/解禁言、封禁/解封（`community_bans`，新增错误码 `community_banned`/`community_muted`，发帖/导入/评论限制）、社区统计（`GET /communities/{id}/stats`）、动态按社区过滤（`/activity?communityId=`）；新增 schema `CommunitySanction`、`CommunityStats`；新增测试 `tests/community_v3.rs`。
+- **v5.3.0**（契约子模块 `dfedf69`）：社区迭代 4（无新迁移）——社区归档/取消归档（归档只读，错误码 `community_archived`）、`GET /communities/{id}/bans` 处分列表、举报响应增加 `target` 目标摘要（`ReportTarget`，覆盖创建/列表/处理）、社区作品列表 `?q=` 社区内搜索；新增测试 `tests/community_v4.rs`。
 
 ## 12. 契约缺口与待决问题
 

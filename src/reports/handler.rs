@@ -82,7 +82,8 @@ pub async fn list_reports(
         before.as_ref().map(|(at, id)| (at, id.as_str())),
     )
     .await?;
-    Ok(Json(rows.into_iter().map(Report::from).collect()))
+    let reports = reports::hydrate(&state.pool, rows).await?;
+    Ok(Json(reports))
 }
 
 /// `POST /moderation/reports/{id}/resolve`

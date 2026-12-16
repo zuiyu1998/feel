@@ -247,6 +247,7 @@ pub async fn published_works(
     pool: &PgPool,
     community_id: &str,
     kind: Option<WorkKind>,
+    query: Option<&str>,
     limit: Option<i64>,
     before: Option<(&OffsetDateTime, &str)>,
 ) -> Result<Vec<WorkWithStats>, sqlx::Error> {
@@ -268,13 +269,15 @@ pub async fn published_works(
            AND w.community_id = $1 \
            AND ($2::work_kind IS NULL OR w.kind = $2) \
            AND ($3::timestamptz IS NULL OR (w.published_at, w.id) < ($3, $4::text)) \
+           AND ($5::text IS NULL OR position(lower($5) in lower(w.title || ' ' || w.body)) > 0) \
          ORDER BY w.published_at DESC, w.id DESC \
-         LIMIT $5",
+         LIMIT $6",
     )
     .bind(community_id)
     .bind(kind)
     .bind(at)
     .bind(id)
+    .bind(query)
     .bind(limit)
     .fetch_all(pool)
     .await
@@ -365,12 +368,13 @@ pub async fn recommended_works(
     .await
 }
 
-/// 社区置顶/精选作品：按置顶时间倒序（keyset 分页）。
+/// 社区置顶/精选作品：按置顶时间倒序（keyset 分页）；支持关键字搜索。
 pub async fn pinned_works(
     pool: &PgPool,
     community_id: &str,
     pin_kind: crate::communities::PinKind,
     kind: Option<WorkKind>,
+    query: Option<&str>,
     limit: Option<i64>,
     before: Option<(&OffsetDateTime, &str)>,
 ) -> Result<Vec<WorkWithStats>, sqlx::Error> {
@@ -393,14 +397,16 @@ pub async fn pinned_works(
            AND w.status = 'published' AND w.deleted_at IS NULL \
            AND ($3::work_kind IS NULL OR w.kind = $3) \
            AND ($4::timestamptz IS NULL OR (p.pinned_at, w.id) < ($4, $5::text)) \
+           AND ($6::text IS NULL OR position(lower($6) in lower(w.title || ' ' || w.body)) > 0) \
          ORDER BY p.pinned_at DESC, w.id DESC \
-         LIMIT $6",
+         LIMIT $7",
     )
     .bind(community_id)
     .bind(pin_kind)
     .bind(kind)
     .bind(at)
     .bind(id)
+    .bind(query)
     .bind(limit)
     .fetch_all(pool)
     .await
@@ -883,6 +889,7 @@ pub async fn publish(pool: &PgPool, work_id: &str, user_id: &str) -> Result<Work
     if work.status == WorkStatus::Published {
         return Err(ApiError::AlreadyPublished);
     }
+    crate::communities::ensure_active(pool, &work.community_id).await?;
 
     sqlx::query(
         "UPDATE works SET status = 'published', published_at = now(), updated_at = now() \

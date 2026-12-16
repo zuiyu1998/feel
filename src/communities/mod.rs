@@ -243,12 +243,16 @@ pub async fn join(
     user_id: &str,
 ) -> Result<MembershipRow, ApiError> {
     let mut tx = pool.begin().await?;
-    let exists: Option<i32> = sqlx::query_scalar("SELECT 1 FROM communities WHERE id = $1")
-        .bind(community_id)
-        .fetch_optional(&mut *tx)
-        .await?;
-    if exists.is_none() {
+    let status: Option<CommunityStatus> =
+        sqlx::query_scalar("SELECT status FROM communities WHERE id = $1")
+            .bind(community_id)
+            .fetch_optional(&mut *tx)
+            .await?;
+    let Some(status) = status else {
         return Err(ApiError::NotFound);
+    };
+    if status != CommunityStatus::Active {
+        return Err(ApiError::CommunityArchived);
     }
     let banned: Option<bool> = sqlx::query_scalar(
         "SELECT banned FROM community_bans WHERE community_id = $1 AND user_id = $2",
@@ -1172,12 +1176,29 @@ fn validate_sanction_reason(reason: Option<&str>) -> Result<String, ApiError> {
     sanitize_text(value, MAX_SANCTION_REASON_CHARS, "原因最多 200 字")
 }
 
-/// 禁言/封禁限制检查：封禁 → `community_banned`；禁言未到期 → `community_muted`。
+/// 社区必须存在且未被归档（active）。
+pub async fn ensure_active(pool: &PgPool, community_id: &str) -> Result<(), ApiError> {
+    let status: Option<CommunityStatus> =
+        sqlx::query_scalar("SELECT status FROM communities WHERE id = $1")
+            .bind(community_id)
+            .fetch_optional(pool)
+            .await?;
+    let Some(status) = status else {
+        return Err(ApiError::NotFound);
+    };
+    if status != CommunityStatus::Active {
+        return Err(ApiError::CommunityArchived);
+    }
+    Ok(())
+}
+
+/// 禁言/封禁限制检查：归档 → `community_archived`；封禁 → `community_banned`；禁言未到期 → `community_muted`。
 pub async fn ensure_not_restricted(
     pool: &PgPool,
     community_id: &str,
     user_id: &str,
 ) -> Result<(), ApiError> {
+    ensure_active(pool, community_id).await?;
     let row: Option<(bool, Option<OffsetDateTime>)> = sqlx::query_as(
         "SELECT banned, muted_until FROM community_bans WHERE community_id = $1 AND user_id = $2",
     )
@@ -1723,4 +1744,98 @@ pub async fn stats(pool: &PgPool, community_id: &str) -> Result<CommunityStats, 
     .fetch_one(pool)
     .await?;
     Ok(row.into())
+}
+
+/// 归档 / 取消归档社区（owner/admin 或平台 operator）。
+pub async fn set_archived(
+    pool: &PgPool,
+    community_id: &str,
+    actor: &UserRow,
+    archived: bool,
+) -> Result<CommunityViewRow, ApiError> {
+    if manager_role(pool, community_id, actor).await?.is_none() {
+        return Err(ApiError::Forbidden);
+    }
+    let status = if archived {
+        CommunityStatus::Archived
+    } else {
+        CommunityStatus::Active
+    };
+    sqlx::query("UPDATE communities SET status = $2, updated_at = now() WHERE id = $1")
+        .bind(community_id)
+        .bind(status)
+        .execute(pool)
+        .await?;
+    get_community(pool, community_id, Some(&actor.id))
+        .await?
+        .ok_or(ApiError::NotFound)
+}
+
+/// 处分列表可视权限：平台 operator 或社区 owner/admin/moderator。
+pub async fn ensure_bans_viewer(
+    pool: &PgPool,
+    community_id: &str,
+    actor: &UserRow,
+) -> Result<(), ApiError> {
+    ensure_exists(pool, community_id).await?;
+    if actor.role == UserRole::Operator {
+        return Ok(());
+    }
+    let role: Option<CommunityRole> = sqlx::query_scalar(
+        "SELECT role FROM community_members WHERE community_id = $1 AND user_id = $2",
+    )
+    .bind(community_id)
+    .bind(&actor.id)
+    .fetch_optional(pool)
+    .await?;
+    if matches!(
+        role,
+        Some(CommunityRole::Owner | CommunityRole::Admin | CommunityRole::Moderator)
+    ) {
+        Ok(())
+    } else {
+        Err(ApiError::Forbidden)
+    }
+}
+
+/// 封禁/禁言列表：按创建时间倒序（keyset 分页）。
+pub async fn list_bans(
+    pool: &PgPool,
+    community_id: &str,
+    limit: i64,
+    before: Option<(OffsetDateTime, &str)>,
+) -> Result<Vec<SanctionRow>, sqlx::Error> {
+    let (before_at, before_id) = match before {
+        Some((at, id)) => (Some(at), Some(id)),
+        None => (None, None),
+    };
+    sqlx::query_as::<_, SanctionRow>(
+        "SELECT community_id, user_id, banned, muted_until, reason, created_at \
+         FROM community_bans \
+         WHERE community_id = $1 \
+           AND ($2::timestamptz IS NULL OR (created_at, user_id) < ($2, $3::text)) \
+         ORDER BY created_at DESC, user_id DESC \
+         LIMIT $4",
+    )
+    .bind(community_id)
+    .bind(before_at)
+    .bind(before_id)
+    .bind(limit)
+    .fetch_all(pool)
+    .await
+}
+
+/// 处分列表游标：user_id → created_at。
+pub async fn sanction_cursor_time(
+    pool: &PgPool,
+    community_id: &str,
+    user_id: &str,
+) -> Result<Option<OffsetDateTime>, sqlx::Error> {
+    sqlx::query_scalar(
+        "SELECT created_at FROM community_bans WHERE community_id = $1 AND user_id = $2",
+    )
+    .bind(community_id)
+    .bind(user_id)
+    .fetch_optional(pool)
+    .await
 }

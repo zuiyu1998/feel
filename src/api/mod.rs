@@ -95,6 +95,14 @@ pub fn router(state: AppState) -> Router {
         )
         .route("/communities/{id}/stats", get(communities_handler::stats))
         .route(
+            "/communities/{id}/archive",
+            post(communities_handler::archive),
+        )
+        .route(
+            "/communities/{id}/unarchive",
+            post(communities_handler::unarchive),
+        )
+        .route(
             "/communities/{id}/owner",
             put(communities_handler::transfer_owner),
         )
@@ -108,7 +116,7 @@ pub fn router(state: AppState) -> Router {
         )
         .route(
             "/communities/{id}/bans",
-            post(communities_handler::ban_member),
+            get(communities_handler::list_bans).post(communities_handler::ban_member),
         )
         .route(
             "/communities/{id}/bans/{userId}",

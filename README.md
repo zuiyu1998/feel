@@ -4,7 +4,7 @@ Feel 社区服务端（Rust）。接口以 [docs/feel-contracts](docs/feel-contr
 
 ## 当前进度
 
-M1–M6 + P0/P1 + v2 至 v5.2 已完成：契约 v5.2 的 59 个路径 / 71 个操作全部实现（含社区维度迭代 1/2/3、问答、密码认证、RBAC 权限、文章上传与导入封面）。
+M1–M6 + P0/P1 + v2 至 v5.3 已完成：契约 v5.3 的 61 个路径 / 74 个操作全部实现（含社区维度迭代 1–4、问答、密码认证、RBAC 权限、文章上传与导入封面）。
 
 | 端点 | 说明 |
 | --- | --- |
@@ -22,6 +22,8 @@ M1–M6 + P0/P1 + v2 至 v5.2 已完成：契约 v5.2 的 59 个路径 / 71 个�
 | `GET /api/v1/communities/{id}` | 社区详情：资料、成员数、已发布内容数、我的角色与是否加入、最新公告摘要 `latestAnnouncement`（v5.0/v5.1） |
 | `PATCH /api/v1/communities/{id}` | 编辑社区资料（owner/admin 或平台 operator；名称唯一冲突 409 `community_name_taken`）（v5.1） |
 | `GET /api/v1/communities/{id}/stats` | 社区统计：成员数、已发布作品数、阅读/去重阅读/收藏/点赞汇总、评论数、7 日新增成员与作品（v5.2） |
+| `POST /api/v1/communities/{id}/archive` | 归档社区（owner/admin 或平台 operator；归档后只读，禁止加入/发帖/导入/评论/发布，错误码 `community_archived`）（v5.3） |
+| `POST /api/v1/communities/{id}/unarchive` | 取消归档（owner/admin 或平台 operator）（v5.3） |
 | `GET /api/v1/communities/{id}/members` | 社区成员（`?role=&q=&limit=&cursor=`，最近活跃倒序、keyset 分页）（v5.0） |
 | `POST /api/v1/communities/{id}/join` | 加入社区（幂等，返回成员关系）（v5.0） |
 | `DELETE /api/v1/communities/{id}/join` | 退出社区（owner 409 `owner_cannot_leave`；退出主社区会切换或 409 `home_community_locked`）（v5.0） |
@@ -32,8 +34,9 @@ M1–M6 + P0/P1 + v2 至 v5.2 已完成：契约 v5.2 的 59 个路径 / 71 个�
 | `POST /api/v1/communities/{id}/members/{userId}/mute` | 禁言成员（owner/admin/moderator 或平台 operator；`durationSeconds` 1–2592000、`reason`；返回 `CommunitySanction`）（v5.2） |
 | `DELETE /api/v1/communities/{id}/members/{userId}/mute` | 解除禁言（v5.2） |
 | `POST /api/v1/communities/{id}/bans` | 封禁成员（owner/admin 或平台 operator；移出社区并禁止再次加入；返回 `CommunitySanction`）（v5.2） |
+| `GET /api/v1/communities/{id}/bans` | 封禁/禁言列表（owner/admin/moderator 或平台 operator；创建时间倒序 keyset 分页，`?limit&cursor`）（v5.3） |
 | `DELETE /api/v1/communities/{id}/bans/{userId}` | 解除封禁（v5.2） |
-| `GET /api/v1/communities/{id}/works` | 社区作品（WorkSummary，`?kind=&limit=&cursor=&feed=latest|pinned|featured`；feed=pinned/featured 按置顶/精选时间倒序）（v5.0/v5.1） |
+| `GET /api/v1/communities/{id}/works` | 社区作品（WorkSummary，`?kind=&q=&limit=&cursor=&feed=latest|pinned|featured`；`q` 在社区内按标题/正文搜索，feed=pinned/featured 按置顶/精选时间倒序）（v5.0/v5.1/v5.3） |
 | `GET /api/v1/communities/{id}/announcements` | 社区公告列表（创建时间倒序，`?limit&cursor`）（v5.1） |
 | `POST /api/v1/communities/{id}/announcements` | 发布公告（owner/admin 或平台 operator；标题 1–100、正文 ≤2000、`pinned`）（v5.1） |
 | `PATCH /api/v1/communities/{id}/announcements/{announcementId}` | 编辑公告（owner/admin 或平台 operator，支持部分字段）（v5.1） |
@@ -53,7 +56,7 @@ M1–M6 + P0/P1 + v2 至 v5.2 已完成：契约 v5.2 的 59 个路径 / 71 个�
 | `POST /api/v1/works/{id}/publish` | 发布草稿；重复发布 409 `already_published` |
 | `POST /api/v1/works/{id}/unpublish` | 下架（published → draft，`publishedAt` 置空） |
 | `DELETE /api/v1/works/{id}` | 软删除自己的作品，之后任何读取都 404 |
-| `GET /api/v1/moderation/reports` | 举报列表（平台 moderator/operator 可看全部；社区 owner/admin/moderator 仅可看其管理的社区；`?status&communityId&limit&cursor`）（v3/v5.1） |
+| `GET /api/v1/moderation/reports` | 举报列表（平台 moderator/operator 可看全部；社区 owner/admin/moderator 仅可看其管理的社区；`?status&communityId&limit&cursor`；含 `target` 目标摘要）（v3/v5.1/v5.3） |
 | `POST /api/v1/moderation/reports/{id}/resolve` | 处理举报：`dismiss` / `delete_comment` / `delete_work`（按社区范围鉴权，v5.1） |
 | `GET /api/v1/moderation/users` | 用户列表（需 `roles:manage`，支持 `?role=&limit=&cursor=`） |
 | `PATCH /api/v1/moderation/users/{id}/role` | 修改用户角色（仅 operator，不能改自己） |
@@ -194,11 +197,11 @@ cargo test
 
 未设置 `TEST_DATABASE_URL` 时集成测试打印提示并跳过。
 
-当前：40 个单元测试 + 133 个集成测试（`tests/m1.rs`~`m6.rs`、`publish.rs`、`p1.rs`、`v2.rs`、`v3.rs`、`v4.rs`、`refresh.rs`、`account_delete.rs`、`media.rs`、`rbac.rs`、`qa.rs`、`storage.rs`、`password.rs`、`communities.rs`、`community_v2.rs`、`community_v3.rs`），`cargo clippy --all-targets` 无告警。
+当前：40 个单元测试 + 137 个集成测试（`tests/m1.rs`~`m6.rs`、`publish.rs`、`p1.rs`、`v2.rs`、`v3.rs`、`v4.rs`、`refresh.rs`、`account_delete.rs`、`media.rs`、`rbac.rs`、`qa.rs`、`storage.rs`、`password.rs`、`communities.rs`、`community_v2.rs`、`community_v3.rs`、`community_v4.rs`），`cargo clippy --all-targets` 无告警。
 
 ## 契约测试（schemathesis）
 
-契约子模块 `docs/feel-contracts` 包含 v5.2.0（commit `058b4b6`），直接对仓库里的 `openapi.yaml` 跑：
+契约子模块 `docs/feel-contracts` 包含 v5.3.0（commit `dfedf69`），直接对仓库里的 `openapi.yaml` 跑：
 
 ```sh
 cargo run -- seed
@@ -263,6 +266,7 @@ tests/password.rs  # 密码注册/登录（Argon2id 哈希、密码规则、演�
 tests/communities.rs # 社区维度（详情/成员/加入退出/角色/社区作品与归属、回答同社区）
 tests/community_v2.rs # 社区迭代 2（列表/创建/编辑、公告、置顶精选与 feed、举报按社区审核）
 tests/community_v3.rs # 社区迭代 3（成员移除/转让 owner、封禁禁言、社区统计、动态按社区过滤）
+tests/community_v4.rs # 社区迭代 4（归档、处分列表、举报目标摘要、社区内搜索）
 Dockerfile         # 多阶段构建（依赖层缓存、非 root、健康检查）
 compose.yaml       # app + postgres 一键部署
 scripts/           # 契约测试入口（sh / ps1）
