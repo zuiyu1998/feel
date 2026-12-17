@@ -247,6 +247,31 @@ CREATE INDEX community_member_badges_level_idx
 CREATE INDEX community_member_badges_user_idx
     ON community_member_badges (user_id, awarded_at DESC);
 
+-- v5.7：社区贡献经验流水与成员经验/等级（D&D 5e 1–20 级阈值）
+CREATE TABLE community_xp_events (
+    id           bigserial PRIMARY KEY,
+    community_id text NOT NULL REFERENCES communities (id) ON DELETE CASCADE,
+    user_id      text NOT NULL REFERENCES users (id) ON DELETE CASCADE,
+    kind         text NOT NULL CHECK (kind IN ('work', 'like', 'comment', 'active')),
+    ref_id       text NOT NULL,
+    amount       integer NOT NULL CHECK (amount > 0),
+    created_at   timestamptz NOT NULL DEFAULT now(),
+    UNIQUE (community_id, user_id, kind, ref_id)
+);
+CREATE INDEX community_xp_events_community_user_idx
+    ON community_xp_events (community_id, user_id, created_at DESC);
+
+CREATE TABLE community_member_xp (
+    community_id text NOT NULL REFERENCES communities (id) ON DELETE CASCADE,
+    user_id      text NOT NULL REFERENCES users (id) ON DELETE CASCADE,
+    xp           bigint NOT NULL DEFAULT 0 CHECK (xp >= 0),
+    level        smallint NOT NULL DEFAULT 1 CHECK (level BETWEEN 1 AND 20),
+    updated_at   timestamptz NOT NULL DEFAULT now(),
+    PRIMARY KEY (community_id, user_id)
+);
+CREATE INDEX community_member_xp_community_idx
+    ON community_member_xp (community_id, xp DESC);
+
 -- v5.1：举报归属社区（从目标作品/评论所属作品回填；无法推导回落 c1）
 ALTER TABLE reports ADD COLUMN community_id text REFERENCES communities (id);
 CREATE INDEX reports_community_idx
@@ -474,7 +499,7 @@ HTTP 方法 / 路径 → 模块 → 权限（guest 可读 / member 才能写）�
 | `GET /communities/{id}` | communities | guest | 社区详情：资料 + 成员数 + 已发布内容数 + `joined`/`myRole` + `latestAnnouncement`（v5.0/v5.1） |
 | `PATCH /communities/{id}` | communities | owner/admin/operator | 编辑名称/简介/头像色/规则；重名 409 `community_name_taken`（v5.1） |
 | `GET /communities/{id}/stats` | communities | guest | 社区统计：成员/作品/阅读/收藏/点赞/评论/7 日新增（v5.2） |
-| `GET /communities/{id}/leaderboard/members` | communities | guest | 成员贡献排行：`works×10 + 获赞 + 评论`，同分按作品数、用户 id；`?window=all|7d|30d`；默认 20 最多 50；`CommunityMemberRanking[]`（v5.4/v5.5） |
+| `GET /communities/{id}/leaderboard/members` | communities | guest | 成员贡献排行：`works×10 + 获赞 + 评论`，同分按作品数、用户 id；`?window=all|7d|30d`；含 `xp`/`level`；默认 20 最多 50；`CommunityMemberRanking[]`（v5.4/v5.5/v5.7） |
 | `GET /communities/{id}/leaderboard/works` | communities | guest | 作品热度排行：`去重阅读 + 收藏×5 + 点赞×2 + 评论×3`，同分按发布时间倒序、作品 id；`?window=all|7d|30d`；默认 20 最多 50；`CommunityWorkRanking[]`（v5.4/v5.5） |
 | `POST /communities/{id}/archive` | communities | owner/admin/operator | 归档社区（status=archived），归档后只读（v5.3） |
 | `POST /communities/{id}/unarchive` | communities | owner/admin/operator | 取消归档（status=active）（v5.3） |
@@ -488,6 +513,7 @@ HTTP 方法 / 路径 → 模块 → 权限（guest 可读 / member 才能写）�
 | `DELETE /communities/{id}/badge-levels/{level}` | communities | owner/admin/operator | 重置为默认名称（幂等，返回默认名与 `custom=false`）（v5.6） |
 | `PUT /communities/{id}/members/{userId}/badge` | communities | owner/admin/moderator/operator | 授予/调整成员社区徽章（1–20 级；目标须为当前成员；每社区每人一枚）（v5.6） |
 | `DELETE /communities/{id}/members/{userId}/badge` | communities | owner/admin/moderator/operator | 撤销成员社区徽章（无徽章 404）（v5.6） |
+| `GET /communities/{id}/members/{userId}/xp` | communities | guest | 成员社区贡献经验与等级（无经验返回 0/Lv1/下一级 300/updatedAt null；满级 nextLevelXp=null；非成员 404）（v5.7） |
 | `PATCH /communities/{id}/members/{userId}/role` | communities | member/operator | owner/admin 或平台 operator；仅可设 member/moderator/admin；不能改自己/owner（v5.0） |
 | `DELETE /communities/{id}/members/{userId}` | communities | owner/admin/operator | 移除成员；不能移除 owner/自己；admin 不能移除 admin；主社区且无其他社区 409 `home_community_locked`（v5.2） |
 | `PUT /communities/{id}/owner` | communities | owner/operator | 转让 owner：原 owner 降为 admin，目标成为 owner（v5.2） |
@@ -847,6 +873,23 @@ PATCH /me { nickname, avatarColor }
 - 新增迁移 `0013_community_badges.sql`；新增测试 `tests/community_v7.rs`（配置默认/自定义/改名同步/重置与权限、成员授予展示与我的徽章、退出/移除/封禁/注销清理）。
 - 说明：当前为手动授予等级徽章；如需按贡献自动升级（XP/阈值/自动发徽章）可作为后续迭代。
 
+### 5.22 社区贡献经验与自动升级（契约 v5.7）
+
+- 数据：`community_xp_events(community_id, user_id, kind, ref_id, amount, created_at)` 经验流水，唯一键 `(community_id, user_id, kind, ref_id)` 保证事件幂等；
+  `community_member_xp(community_id, user_id, xp, level, updated_at)` 成员累计经验与等级（主键 `(community_id, user_id)`）。
+- 经验规则（仅当前社区成员可获得；`XP_LEVEL_THRESHOLDS` 是标准 D&D 5e 1–20 级累计经验表）：
+  - 发帖 `work`：`+20`，`ref_id = work_id`，发布文章/视频/问题/回答统一按发布时的作品计入一次；已发布作品下架/删除不扣经验，重复发布被唯一键去重；
+  - 获赞 `like`：作者 `+5`，`ref_id = "{work_id}:{liker_id}"`，排除自赞；点赞者须为当前社区成员（作者成员资格在奖励时校验）；取消点赞不扣经验，重复点赞同一点赞者不再计；
+  - 评论 `comment`：评论作者 `+5`，`ref_id = comment_id`（含回复，每条一次）；作者须为当前社区成员；
+  - 每日活跃 `active`：`+10`，`ref_id = 当前 UTC 日期（YYYY-MM-DD）`，社区成员当日首次发帖/评论/点赞任一时触发一次。
+  - 等级：`level_for_xp(xp)` 返回阈值不超过 `xp` 的最高等级（1–20）；`next_level_threshold(level)` 返回下一级阈值，Lv20 为 `null`。
+- 自动发徽章：每次成功写入新经验事件后，计算新等级；若成员当前尚无 `community_member_badges` 记录，或新等级高于当前徽章等级，则自动 upsert 为该等级（`awarded_by = NULL`，`awarded_at = now()`）；
+  若手动授予的徽章等级更高则保留；撤销徽章后下一次经验事件会按当前等级重新自动发放。
+- 事务与幂等：发帖（`works::publish` 事务）、评论（`comments::create` 事务）、点赞（`works::toggle_like` 事务）在同一个数据库事务中执行经验处理；流水插入使用 `ON CONFLICT DO NOTHING`。
+- 清理：退出/被移除/被封禁时删除该成员在本社区的经验流水、经验记录与徽章；账号注销删除其全部相关记录；社区删除级联清理。
+- 查询：`GET /communities/{id}/members/{userId}/xp` 公开返回 `CommunityMemberXp`（非成员 404）；成员贡献排行榜 `CommunityMemberRanking` 增加 `xp`、`level`。
+- 新增迁移 `0014_community_xp.sql`；新增测试 `tests/community_v8.rs`。
+
 ### 5.13 文章上传（契约 v4.3）
 
 **媒体（图片）**：`POST /media` 接收 multipart `file`，按**文件头**识别 png / jpeg / webp / gif
@@ -931,6 +974,7 @@ POST /works/{id}/publish  → draft → published，写 published_at；重复发
    - v5.2 成员与处分：owner/admin/平台 operator 可移除成员（admin 不能移除 admin/owner）、转让 owner、封禁成员（owner/admin/operator）；owner/admin/moderator/平台 operator 可禁言成员（moderator 仅可禁言 member，admin 不能禁言 admin）；被禁言/封禁用户不能在该社区发帖、导入、评论。
    - v5.3 归档：owner/admin/平台 operator 可归档/取消归档社区；归档后禁止加入、发帖、导入、评论、发布草稿（`403 community_archived`），读取与管理接口保留。
    - v5.6 社区等级徽章：owner/admin/平台 operator 可配置 1–20 级徽章名称；owner/admin/moderator/平台 operator 可授予或撤销成员的社区等级徽章（目标须为当前成员；退出/移除/封禁/注销自动清理）。
+   - v5.7 经验自动升级：经验仅由社区贡献事件自动写入（无手动加经验/改等级接口），自动发徽章为系统行为（`awarded_by = NULL`）；成员退出/移除/封禁/注销时清理其经验与徽章。
 6. 无跨域需求（同源部署），CORS 默认关闭；如接管理后台再按来源白名单开启。
 
 ## 8. 配置、迁移与运维
@@ -1036,6 +1080,7 @@ UV 的「天」按 `UV_DAY_TZ` 归日（默认 UTC，例如 `+08:00`），与 T+
 - **v5.4.0**（契约子模块 `0af798c`）：社区迭代 5（无新迁移）——成员贡献排行（`GET /communities/{id}/leaderboard/members`）、作品热度排行（`GET /communities/{id}/leaderboard/works`）、社区推荐发现页（`GET /discover/communities`）；新增 schema `CommunityRecommendation`、`CommunityMemberRanking`、`CommunityWorkRanking`；新增测试 `tests/community_v5.rs`。
 - **v5.5.0**（契约子模块 `f86ad68`）：社区迭代 6（无新迁移）——成员/作品排行榜增加 `?window=all|7d|30d` 时间窗口（成员榜按窗口内作品与窗口内评论统计，作品榜按窗口内发布作品过滤）；新增测试 `tests/community_v6.rs`。
 - **v5.6.0**（契约子模块 `24140dc`）：社区迭代 7（迁移 `0013`）——D&D 风格 1–20 级社区自定义徽章：等级名称配置（默认 `社区名称+lv+等级`、自定义覆盖、重置）、成员徽章授予/撤销与 `CommunityMember.communityBadge` 展示、`GET /me/community-badges`；新增 schema `CommunityBadge`、`CommunityBadgeLevel`、`MyCommunityBadge`；新增测试 `tests/community_v7.rs`。
+- **v5.7.0**（契约子模块 `121b6d4`）：社区迭代 8（迁移 `0014`）——社区贡献经验与自动升级：发帖/获赞/评论/每日活跃自动累积经验（D&D 5e 1–20 级阈值），升级或首次获得经验自动发放/更新等级徽章；`GET /communities/{id}/members/{userId}/xp`；`CommunityMemberRanking` 增加 `xp`/`level`；新增 schema `CommunityMemberXp`；新增测试 `tests/community_v8.rs`。
 
 ## 12. 契约缺口与待决问题
 

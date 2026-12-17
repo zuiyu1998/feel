@@ -626,8 +626,21 @@ pub async fn toggle_save(pool: &PgPool, work_id: &str, user_id: &str) -> Result<
 }
 
 /// 幂等切换点赞，返回最新状态。
+#[derive(Debug, Clone, FromRow)]
+struct LikeWorkRow {
+    author_id: String,
+    community_id: String,
+    status: WorkStatus,
+}
+
 pub async fn toggle_like(pool: &PgPool, work_id: &str, user_id: &str) -> Result<bool, sqlx::Error> {
     let mut tx = pool.begin().await?;
+    let work = sqlx::query_as::<_, LikeWorkRow>(
+        "SELECT author_id, community_id, status FROM works WHERE id = $1",
+    )
+    .bind(work_id)
+    .fetch_optional(&mut *tx)
+    .await?;
     sqlx::query("SELECT 1 FROM article_stats WHERE article_id = $1 FOR UPDATE")
         .bind(work_id)
         .fetch_optional(&mut *tx)
@@ -651,6 +664,18 @@ pub async fn toggle_like(pool: &PgPool, work_id: &str, user_id: &str) -> Result<
             .bind(work_id)
             .execute(&mut *tx)
             .await?;
+        if let Some(work) = work
+            && work.status == WorkStatus::Published
+        {
+            crate::communities::award_like_received(
+                &mut tx,
+                &work.community_id,
+                &work.author_id,
+                work_id,
+                user_id,
+            )
+            .await?;
+        }
         true
     } else {
         sqlx::query("UPDATE article_stats SET likes = likes - 1 WHERE article_id = $1")
@@ -933,13 +958,17 @@ pub async fn publish(pool: &PgPool, work_id: &str, user_id: &str) -> Result<Work
     }
     crate::communities::ensure_active(pool, &work.community_id).await?;
 
+    let mut tx = pool.begin().await?;
     sqlx::query(
         "UPDATE works SET status = 'published', published_at = now(), updated_at = now() \
          WHERE id = $1",
     )
     .bind(work_id)
-    .execute(pool)
+    .execute(&mut *tx)
     .await?;
+    crate::communities::award_work_published(&mut tx, &work.community_id, &work.author_id, work_id)
+        .await?;
+    tx.commit().await?;
 
     find_work(pool, work_id).await?.ok_or(ApiError::NotFound)
 }

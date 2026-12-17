@@ -178,13 +178,13 @@ pub async fn create(
 ) -> Result<Comment, ApiError> {
     let body = validate_body(body)?;
 
-    if let Some(community_id) =
+    let community_id: Option<String> =
         sqlx::query_scalar::<_, String>("SELECT community_id FROM works WHERE id = $1")
             .bind(work_id)
             .fetch_optional(pool)
-            .await?
-    {
-        crate::communities::ensure_not_restricted(pool, &community_id, author_id).await?;
+            .await?;
+    if let Some(community_id) = community_id.as_deref() {
+        crate::communities::ensure_not_restricted(pool, community_id, author_id).await?;
     }
 
     let mut tx = pool.begin().await?;
@@ -233,6 +233,9 @@ pub async fn create(
     .bind(body)
     .execute(&mut *tx)
     .await?;
+    if let Some(community_id) = community_id.as_deref() {
+        crate::communities::award_comment_created(&mut tx, community_id, author_id, &id).await?;
+    }
 
     let mut affected = vec![author_id.to_owned()];
     if let Some(root_id) = &root_id {

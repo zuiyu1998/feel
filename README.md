@@ -4,7 +4,7 @@ Feel 社区服务端（Rust）。接口以 [docs/feel-contracts](docs/feel-contr
 
 ## 当前进度
 
-M1–M6 + P0/P1 + v2 至 v5.6 已完成：契约 v5.6 的 68 个路径 / 83 个操作全部实现（含社区维度迭代 1–7、社区自定义等级徽章、问答、密码认证、RBAC 权限、文章上传与导入封面）。
+M1–M6 + P0/P1 + v2 至 v5.7 已完成：契约 v5.7 的 69 个路径 / 84 个操作全部实现（含社区维度迭代 1–8、社区自定义等级徽章与自动经验升级、问答、密码认证、RBAC 权限、文章上传与导入封面）。
 
 | 端点 | 说明 |
 | --- | --- |
@@ -23,7 +23,7 @@ M1–M6 + P0/P1 + v2 至 v5.6 已完成：契约 v5.6 的 68 个路径 / 83 个�
 | `GET /api/v1/communities/{id}` | 社区详情：资料、成员数、已发布内容数、我的角色与是否加入、最新公告摘要 `latestAnnouncement`（v5.0/v5.1） |
 | `PATCH /api/v1/communities/{id}` | 编辑社区资料（owner/admin 或平台 operator；名称唯一冲突 409 `community_name_taken`）（v5.1） |
 | `GET /api/v1/communities/{id}/stats` | 社区统计：成员数、已发布作品数、阅读/去重阅读/收藏/点赞汇总、评论数、7 日新增成员与作品（v5.2） |
-| `GET /api/v1/communities/{id}/leaderboard/members` | 成员贡献排行（公开；`works×10 + 获赞 + 评论`，同分按作品数、用户 id；`?window=all|7d|30d&limit=` 默认 20 最多 50；窗口内仅统计窗口发布作品与窗口内评论；返回 `CommunityMemberRanking[]`）（v5.4/v5.5） |
+| `GET /api/v1/communities/{id}/leaderboard/members` | 成员贡献排行（公开；`works×10 + 获赞 + 评论`，同分按作品数、用户 id；`?window=all|7d|30d&limit=` 默认 20 最多 50；含社区经验 `xp` 与等级 `level`；返回 `CommunityMemberRanking[]`）（v5.4/v5.5/v5.7） |
 | `GET /api/v1/communities/{id}/leaderboard/works` | 作品热度排行（公开；`去重阅读 + 收藏×5 + 点赞×2 + 评论×3`，同分按发布时间/作品 id；`?window=all|7d|30d&limit=` 默认 20 最多 50；窗口内仅包含窗口发布作品、分数仍用累计统计；返回 `CommunityWorkRanking[]`）（v5.4/v5.5） |
 | `POST /api/v1/communities/{id}/archive` | 归档社区（owner/admin 或平台 operator；归档后只读，禁止加入/发帖/导入/评论/发布，错误码 `community_archived`）（v5.3） |
 | `POST /api/v1/communities/{id}/unarchive` | 取消归档（owner/admin 或平台 operator）（v5.3） |
@@ -37,6 +37,7 @@ M1–M6 + P0/P1 + v2 至 v5.6 已完成：契约 v5.6 的 68 个路径 / 83 个�
 | `DELETE /api/v1/communities/{id}/badge-levels/{level}` | 重置某级为默认名称（幂等，返回 `custom=false`；默认名随社区改名变化）（v5.6） |
 | `PUT /api/v1/communities/{id}/members/{userId}/badge` | 授予/调整成员社区等级徽章（owner/admin/moderator 或平台 operator；目标须为当前社区成员；1–20 级，每社区每人一枚，重复授予替换并刷新 `awardedAt`）（v5.6） |
 | `DELETE /api/v1/communities/{id}/members/{userId}/badge` | 撤销成员社区徽章（无徽章 404；成员退出/被移除/被封禁/注销时自动清理）（v5.6） |
+| `GET /api/v1/communities/{id}/members/{userId}/xp` | 成员社区贡献经验与等级（公开；目标须为当前成员；`{xp, level 1–20, nextLevelXp（满级 null）, updatedAt（无经验 null）}`；发帖/获赞/评论/每日活跃自动累积经验，升级自动发徽章）（v5.7） |
 | `PATCH /api/v1/communities/{id}/members/{userId}/role` | 设置社区成员角色（owner/admin/平台 operator；不能设 owner、不能改自己）（v5.0） |
 | `DELETE /api/v1/communities/{id}/members/{userId}` | 移除社区成员（owner/admin 或平台 operator；不能移除 owner/自己；主社区且无其他社区 409 `home_community_locked`）（v5.2） |
 | `PUT /api/v1/communities/{id}/owner` | 转让社区 owner（当前 owner 或平台 operator；原 owner 降为 admin）（v5.2） |
@@ -94,6 +95,21 @@ M1–M6 + P0/P1 + v2 至 v5.6 已完成：契约 v5.6 的 68 个路径 / 83 个�
 | `POST /api/v1/dev/switch-user` | 演示：切换登录用户（仅开发包） |
 
 `/dev/*` 采用双重开关：debug 构建自动包含，release 构建需 `--features dev-api` 编译，且运行期还需 `ENABLE_DEV_API=true`。release 二进制即使设了该环境变量也不会暴露这些路由。
+
+## 社区经验与等级（v5.7）
+
+社区成员在社区内的贡献自动累积经验并升级（D&D 5e 1–20 级阈值），升级自动发放/更新对应等级徽章（名称取社区等级配置，默认 `社区名称+lv+等级`）：
+
+| 行为 | 经验 | 说明 |
+| --- | --- | --- |
+| 发布作品 | `+20` | 每篇作品一次；下架/删除不扣经验 |
+| 作品获赞 | `+5` | 给作品作者；每个点赞者对该作品仅一次；排除自赞；点赞者与作者均须为当前社区成员 |
+| 发表评论 | `+5` | 给评论作者；每条评论一次；作者须为当前社区成员 |
+| 每日活跃 | `+10` | 社区成员当日首次发帖/评论/点赞（UTC 自然日一次） |
+
+- 等级阈值（累计经验）：Lv1 0、Lv2 300、Lv3 900、Lv4 2700、Lv5 6500、Lv6 14000、Lv7 23000、Lv8 34000、Lv9 48000、Lv10 64000、Lv11 85000、Lv12 100000、Lv13 120000、Lv14 140000、Lv15 165000、Lv16 195000、Lv17 225000、Lv18 265000、Lv19 305000、Lv20 355000。
+- 自动发徽章：首次获得经验或升级后，若成员尚无徽章或新等级高于当前徽章等级，自动发放/更新为当前等级徽章；手动授予更高等级不会被降级；撤销后下次经验事件会重新按当前等级自动发放。
+- 经验流水按 `(社区, 成员, 类型, 事件id)` 幂等去重；成员退出/被移除/被封禁/账号注销时清理其该社区经验、经验流水与徽章。
 
 ## 环境要求
 
@@ -206,11 +222,11 @@ cargo test
 
 未设置 `TEST_DATABASE_URL` 时集成测试打印提示并跳过。
 
-当前：40 个单元测试 + 144 个集成测试（`tests/m1.rs`~`m6.rs`、`publish.rs`、`p1.rs`、`v2.rs`、`v3.rs`、`v4.rs`、`refresh.rs`、`account_delete.rs`、`media.rs`、`rbac.rs`、`qa.rs`、`storage.rs`、`password.rs`、`communities.rs`、`community_v2.rs`、`community_v3.rs`、`community_v4.rs`、`community_v5.rs`、`community_v6.rs`、`community_v7.rs`），`cargo clippy --all-targets` 无告警。
+当前：40 个单元测试 + 148 个集成测试（`tests/m1.rs`~`m6.rs`、`publish.rs`、`p1.rs`、`v2.rs`、`v3.rs`、`v4.rs`、`refresh.rs`、`account_delete.rs`、`media.rs`、`rbac.rs`、`qa.rs`、`storage.rs`、`password.rs`、`communities.rs`、`community_v2.rs`、`community_v3.rs`、`community_v4.rs`、`community_v5.rs`、`community_v6.rs`、`community_v7.rs`、`community_v8.rs`），`cargo clippy --all-targets` 无告警。
 
 ## 契约测试（schemathesis）
 
-契约子模块 `docs/feel-contracts` 包含 v5.6.0（commit `24140dc`），直接对仓库里的 `openapi.yaml` 跑：
+契约子模块 `docs/feel-contracts` 包含 v5.7.0（commit `121b6d4`），直接对仓库里的 `openapi.yaml` 跑：
 
 ```sh
 cargo run -- seed
@@ -279,6 +295,7 @@ tests/community_v4.rs # 社区迭代 4（归档、处分列表、举报目标摘
 tests/community_v5.rs # 社区迭代 5（成员/作品排行、社区推荐发现页）
 tests/community_v6.rs # 社区迭代 6（排行榜时间窗口 all/7d/30d）
 tests/community_v7.rs # 社区自定义等级徽章（D&D 1–20 级名称配置、成员授予/撤销与清理）
+tests/community_v8.rs # 社区贡献经验（发帖/获赞/评论/活跃自动累积、升级自动发徽章、清理）
 Dockerfile         # 多阶段构建（依赖层缓存、非 root、健康检查）
 compose.yaml       # app + postgres 一键部署
 scripts/           # 契约测试入口（sh / ps1）

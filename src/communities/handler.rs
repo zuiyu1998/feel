@@ -7,10 +7,10 @@ use axum::http::StatusCode;
 use crate::api::cursor::{PageQuery, page_from_pairs, parse_query, query_value};
 use crate::api::dto::{
     Announcement, BanMemberRequest, ChangeCommunityRoleRequest, Community, CommunityBadge,
-    CommunityBadgeLevel, CommunityMember, CommunityMemberRanking, CommunityMembership,
-    CommunityPin, CommunityRecommendation, CommunitySanction, CommunityStats, CommunityWorkRanking,
-    CreateAnnouncementRequest, CreateCommunityRequest, CreatePinRequest, MuteMemberRequest,
-    MyCommunity, MyCommunityBadge, SetMemberBadgeRequest, TransferOwnerRequest,
+    CommunityBadgeLevel, CommunityMember, CommunityMemberRanking, CommunityMemberXp,
+    CommunityMembership, CommunityPin, CommunityRecommendation, CommunitySanction, CommunityStats,
+    CommunityWorkRanking, CreateAnnouncementRequest, CreateCommunityRequest, CreatePinRequest,
+    MuteMemberRequest, MyCommunity, MyCommunityBadge, SetMemberBadgeRequest, TransferOwnerRequest,
     UpdateAnnouncementRequest, UpdateBadgeLevelRequest, UpdateCommunityRequest,
 };
 use crate::api::{ApiJson, AppState, PathId};
@@ -616,6 +616,8 @@ pub async fn member_leaderboard(
                     community_badge,
                 },
                 score: row.score,
+                xp: row.xp,
+                level: row.level,
                 work_count: row.work_count,
                 likes_received: row.likes_received,
                 comment_count: row.member_comment_count,
@@ -739,4 +741,17 @@ pub async fn my_community_badges(
 ) -> Result<Json<Vec<MyCommunityBadge>>, ApiError> {
     let rows = communities::my_community_badges(&state.pool, &user.id).await?;
     Ok(Json(rows.into_iter().map(MyCommunityBadge::from).collect()))
+}
+
+/// `GET /communities/{id}/members/{userId}/xp`：成员社区贡献经验与等级（公开）。
+pub async fn member_xp(
+    State(state): State<AppState>,
+    Path((community_id, user_id)): Path<(String, String)>,
+) -> Result<Json<CommunityMemberXp>, ApiError> {
+    if !crate::api::is_valid_id(&community_id) || !crate::api::is_valid_id(&user_id) {
+        return Err(ApiError::Invalid("id 不合法"));
+    }
+    Ok(Json(
+        communities::member_xp(&state.pool, &community_id, &user_id).await?,
+    ))
 }

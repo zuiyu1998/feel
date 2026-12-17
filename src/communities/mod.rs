@@ -6,8 +6,8 @@ use time::{Duration, OffsetDateTime};
 
 use crate::api::dto::{
     Announcement, Community, CommunityBadge, CommunityBadgeLevel, CommunityMember,
-    CommunityMembership, CommunityPin, CommunitySanction, CommunityStats, MyCommunity,
-    MyCommunityBadge,
+    CommunityMemberXp, CommunityMembership, CommunityPin, CommunitySanction, CommunityStats,
+    MyCommunity, MyCommunityBadge,
 };
 use crate::error::ApiError;
 use crate::users::{UserRole, UserRow};
@@ -341,6 +341,16 @@ pub async fn leave(pool: &PgPool, community_id: &str, user_id: &str) -> Result<(
         .execute(&mut *tx)
         .await?;
     sqlx::query("DELETE FROM community_member_badges WHERE community_id = $1 AND user_id = $2")
+        .bind(community_id)
+        .bind(user_id)
+        .execute(&mut *tx)
+        .await?;
+    sqlx::query("DELETE FROM community_xp_events WHERE community_id = $1 AND user_id = $2")
+        .bind(community_id)
+        .bind(user_id)
+        .execute(&mut *tx)
+        .await?;
+    sqlx::query("DELETE FROM community_member_xp WHERE community_id = $1 AND user_id = $2")
         .bind(community_id)
         .bind(user_id)
         .execute(&mut *tx)
@@ -1362,6 +1372,16 @@ pub async fn remove_member(
         .bind(target_user_id)
         .execute(&mut *tx)
         .await?;
+    sqlx::query("DELETE FROM community_xp_events WHERE community_id = $1 AND user_id = $2")
+        .bind(community_id)
+        .bind(target_user_id)
+        .execute(&mut *tx)
+        .await?;
+    sqlx::query("DELETE FROM community_member_xp WHERE community_id = $1 AND user_id = $2")
+        .bind(community_id)
+        .bind(target_user_id)
+        .execute(&mut *tx)
+        .await?;
     switch_primary_if_needed(&mut tx, community_id, target_user_id).await?;
     tx.commit().await?;
     Ok(())
@@ -1661,6 +1681,16 @@ pub async fn ban_member(
         .execute(&mut *tx)
         .await?;
     sqlx::query("DELETE FROM community_member_badges WHERE community_id = $1 AND user_id = $2")
+        .bind(community_id)
+        .bind(target_user_id)
+        .execute(&mut *tx)
+        .await?;
+    sqlx::query("DELETE FROM community_xp_events WHERE community_id = $1 AND user_id = $2")
+        .bind(community_id)
+        .bind(target_user_id)
+        .execute(&mut *tx)
+        .await?;
+    sqlx::query("DELETE FROM community_member_xp WHERE community_id = $1 AND user_id = $2")
         .bind(community_id)
         .bind(target_user_id)
         .execute(&mut *tx)
@@ -1971,6 +2001,8 @@ pub struct MemberRankingRow {
     pub badge_level: Option<i64>,
     pub badge_name: Option<String>,
     pub badge_awarded_at: Option<OffsetDateTime>,
+    pub xp: i64,
+    pub level: i64,
     pub work_count: i64,
     pub likes_received: i64,
     pub member_comment_count: i64,
@@ -2013,6 +2045,8 @@ pub async fn member_leaderboard(
                 cb.level::bigint AS badge_level, \
                 COALESCE(l.name, c.name || 'lv' || cb.level::text) AS badge_name, \
                 cb.awarded_at AS badge_awarded_at, \
+                COALESCE(x.xp, 0)::bigint AS xp, \
+                COALESCE(x.level, 1)::bigint AS level, \
                 ms.work_count::bigint AS work_count, \
                 ms.likes_received, \
                 ms.comment_count::bigint AS member_comment_count, \
@@ -2025,6 +2059,8 @@ pub async fn member_leaderboard(
            ON cb.community_id = ms.community_id AND cb.user_id = ms.user_id \
          LEFT JOIN community_badge_levels l \
            ON l.community_id = ms.community_id AND l.level = cb.level \
+         LEFT JOIN community_member_xp x \
+           ON x.community_id = ms.community_id AND x.user_id = ms.user_id \
          WHERE u.deleted_at IS NULL \
          ORDER BY score DESC, work_count DESC, u.id ASC \
          LIMIT $2",
@@ -2335,4 +2371,256 @@ pub async fn my_community_badges(
     .bind(user_id)
     .fetch_all(pool)
     .await
+}
+
+// ---------------- 社区贡献经验与自动升级（契约 v5.7） ----------------
+
+pub const XP_WORK: i64 = 20;
+pub const XP_LIKE: i64 = 5;
+pub const XP_COMMENT: i64 = 5;
+pub const XP_ACTIVE_DAILY: i64 = 10;
+
+/// D&D 5e 风格 1–20 级累计经验阈值（Lv1 = 0 ... Lv20 = 355000）。
+pub const XP_LEVEL_THRESHOLDS: [i64; 20] = [
+    0, 300, 900, 2_700, 6_500, 14_000, 23_000, 34_000, 48_000, 64_000, 85_000, 100_000, 120_000,
+    140_000, 165_000, 195_000, 225_000, 265_000, 305_000, 355_000,
+];
+
+/// 按累计经验计算等级（1–20）。
+pub fn level_for_xp(xp: i64) -> i64 {
+    let mut level = 1;
+    for (index, threshold) in XP_LEVEL_THRESHOLDS.iter().enumerate() {
+        if xp >= *threshold {
+            level = index as i64 + 1;
+        } else {
+            break;
+        }
+    }
+    level
+}
+
+/// 升到下一级所需的累计经验；已满 20 级返回 `None`。
+pub fn next_level_threshold(level: i64) -> Option<i64> {
+    if level >= MAX_BADGE_LEVEL {
+        None
+    } else {
+        XP_LEVEL_THRESHOLDS.get(level as usize).copied()
+    }
+}
+
+async fn is_community_member(
+    conn: &mut sqlx::PgConnection,
+    community_id: &str,
+    user_id: &str,
+) -> Result<bool, sqlx::Error> {
+    let row: Option<i32> = sqlx::query_scalar(
+        "SELECT 1 FROM community_members WHERE community_id = $1 AND user_id = $2",
+    )
+    .bind(community_id)
+    .bind(user_id)
+    .fetch_optional(&mut *conn)
+    .await?;
+    Ok(row.is_some())
+}
+
+fn utc_today_string() -> String {
+    OffsetDateTime::now_utc().date().to_string()
+}
+
+/// 记录一次经验事件并累加经验/等级；流水按 `(community, user, kind, ref)` 幂等去重。
+/// 仅当前社区成员可获得经验；首次获得经验或新等级高于当前徽章等级时自动发放/更新徽章。
+async fn award_xp(
+    conn: &mut sqlx::PgConnection,
+    community_id: &str,
+    user_id: &str,
+    kind: &str,
+    ref_id: &str,
+    amount: i64,
+) -> Result<(), sqlx::Error> {
+    if !is_community_member(&mut *conn, community_id, user_id).await? {
+        return Ok(());
+    }
+    let inserted = sqlx::query(
+        "INSERT INTO community_xp_events (community_id, user_id, kind, ref_id, amount) \
+         VALUES ($1, $2, $3, $4, $5) \
+         ON CONFLICT (community_id, user_id, kind, ref_id) DO NOTHING",
+    )
+    .bind(community_id)
+    .bind(user_id)
+    .bind(kind)
+    .bind(ref_id)
+    .bind(amount as i32)
+    .execute(&mut *conn)
+    .await?
+    .rows_affected();
+    if inserted == 0 {
+        return Ok(());
+    }
+
+    let current_xp: Option<i64> = sqlx::query_scalar(
+        "SELECT xp FROM community_member_xp \
+         WHERE community_id = $1 AND user_id = $2 FOR UPDATE",
+    )
+    .bind(community_id)
+    .bind(user_id)
+    .fetch_optional(&mut *conn)
+    .await?;
+    let new_xp = current_xp.unwrap_or(0) + amount;
+    let new_level = level_for_xp(new_xp);
+    sqlx::query(
+        "INSERT INTO community_member_xp (community_id, user_id, xp, level, updated_at) \
+         VALUES ($1, $2, $3, $4, now()) \
+         ON CONFLICT (community_id, user_id) DO UPDATE \
+         SET xp = EXCLUDED.xp, level = EXCLUDED.level, updated_at = now()",
+    )
+    .bind(community_id)
+    .bind(user_id)
+    .bind(new_xp)
+    .bind(new_level as i16)
+    .execute(&mut *conn)
+    .await?;
+
+    let badge_level: Option<i16> = sqlx::query_scalar(
+        "SELECT level FROM community_member_badges \
+         WHERE community_id = $1 AND user_id = $2 FOR UPDATE",
+    )
+    .bind(community_id)
+    .bind(user_id)
+    .fetch_optional(&mut *conn)
+    .await?;
+    let should_auto_award = match badge_level {
+        None => true,
+        Some(current) => new_level > i64::from(current),
+    };
+    if should_auto_award {
+        sqlx::query(
+            "INSERT INTO community_member_badges \
+                (community_id, user_id, level, awarded_by, awarded_at) \
+             VALUES ($1, $2, $3, NULL, now()) \
+             ON CONFLICT (community_id, user_id) DO UPDATE \
+             SET level = EXCLUDED.level, awarded_by = NULL, awarded_at = now()",
+        )
+        .bind(community_id)
+        .bind(user_id)
+        .bind(new_level as i16)
+        .execute(&mut *conn)
+        .await?;
+    }
+    Ok(())
+}
+
+/// 发布作品：作者 +20 经验；并触发当日活跃 +10。
+pub async fn award_work_published(
+    conn: &mut sqlx::PgConnection,
+    community_id: &str,
+    author_id: &str,
+    work_id: &str,
+) -> Result<(), sqlx::Error> {
+    award_xp(conn, community_id, author_id, "work", work_id, XP_WORK).await?;
+    award_xp(
+        conn,
+        community_id,
+        author_id,
+        "active",
+        &utc_today_string(),
+        XP_ACTIVE_DAILY,
+    )
+    .await
+}
+
+/// 发表评论：作者 +5 经验；并触发当日活跃 +10。
+pub async fn award_comment_created(
+    conn: &mut sqlx::PgConnection,
+    community_id: &str,
+    author_id: &str,
+    comment_id: &str,
+) -> Result<(), sqlx::Error> {
+    award_xp(
+        conn,
+        community_id,
+        author_id,
+        "comment",
+        comment_id,
+        XP_COMMENT,
+    )
+    .await?;
+    award_xp(
+        conn,
+        community_id,
+        author_id,
+        "active",
+        &utc_today_string(),
+        XP_ACTIVE_DAILY,
+    )
+    .await
+}
+
+/// 作品获赞：作者 +5（每点赞者/作品一次，排除自赞；点赞者须为社区成员）；点赞者触发当日活跃 +10。
+pub async fn award_like_received(
+    conn: &mut sqlx::PgConnection,
+    community_id: &str,
+    author_id: &str,
+    work_id: &str,
+    liker_id: &str,
+) -> Result<(), sqlx::Error> {
+    if author_id == liker_id {
+        return Ok(());
+    }
+    if !is_community_member(&mut *conn, community_id, liker_id).await? {
+        return Ok(());
+    }
+    let like_ref = format!("{work_id}:{liker_id}");
+    award_xp(conn, community_id, author_id, "like", &like_ref, XP_LIKE).await?;
+    award_xp(
+        conn,
+        community_id,
+        liker_id,
+        "active",
+        &utc_today_string(),
+        XP_ACTIVE_DAILY,
+    )
+    .await
+}
+
+#[derive(Debug, Clone, FromRow)]
+pub struct MemberXpRow {
+    pub xp: i64,
+    pub updated_at: OffsetDateTime,
+}
+
+/// 成员社区贡献经验与等级；目标须为当前社区成员，否则 404。
+pub async fn member_xp(
+    pool: &PgPool,
+    community_id: &str,
+    user_id: &str,
+) -> Result<CommunityMemberXp, ApiError> {
+    ensure_exists(pool, community_id).await?;
+    let member: Option<i32> = sqlx::query_scalar(
+        "SELECT 1 FROM community_members WHERE community_id = $1 AND user_id = $2",
+    )
+    .bind(community_id)
+    .bind(user_id)
+    .fetch_optional(pool)
+    .await?;
+    if member.is_none() {
+        return Err(ApiError::NotFound);
+    }
+    let row: Option<MemberXpRow> = sqlx::query_as(
+        "SELECT xp, updated_at FROM community_member_xp \
+         WHERE community_id = $1 AND user_id = $2",
+    )
+    .bind(community_id)
+    .bind(user_id)
+    .fetch_optional(pool)
+    .await?;
+    let xp = row.as_ref().map(|row| row.xp).unwrap_or(0);
+    let level = level_for_xp(xp);
+    Ok(CommunityMemberXp {
+        community_id: community_id.to_owned(),
+        user_id: user_id.to_owned(),
+        xp,
+        level,
+        next_level_xp: next_level_threshold(level),
+        updated_at: row.map(|row| row.updated_at),
+    })
 }

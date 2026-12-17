@@ -272,6 +272,19 @@ pub struct MyCommunityBadge {
     pub awarded_at: OffsetDateTime,
 }
 
+/// `#/components/schemas/CommunityMemberXp`（契约 v5.7）
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CommunityMemberXp {
+    pub community_id: String,
+    pub user_id: String,
+    pub xp: i64,
+    pub level: i64,
+    pub next_level_xp: Option<i64>,
+    #[serde(with = "ts::option")]
+    pub updated_at: Option<OffsetDateTime>,
+}
+
 /// `#/components/schemas/CommunityMember`（契约 v5.0：含社区角色与加入时间；v5.6 含社区徽章）
 #[derive(Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -418,6 +431,8 @@ pub struct CommunityMemberRanking {
     pub rank: i64,
     pub member: CommunityMember,
     pub score: i64,
+    pub xp: i64,
+    pub level: i64,
     pub work_count: i64,
     pub likes_received: i64,
     pub comment_count: i64,

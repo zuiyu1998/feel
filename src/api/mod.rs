@@ -123,6 +123,10 @@ pub fn router(state: AppState) -> Router {
             put(communities_handler::set_member_badge)
                 .delete(communities_handler::remove_member_badge),
         )
+        .route(
+            "/communities/{id}/members/{userId}/xp",
+            get(communities_handler::member_xp),
+        )
         .route("/communities/{id}/stats", get(communities_handler::stats))
         .route(
             "/communities/{id}/archive",
