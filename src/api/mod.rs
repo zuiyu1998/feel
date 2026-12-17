@@ -79,6 +79,10 @@ pub fn router(state: AppState) -> Router {
         )
         .route("/me/works", get(works_handler::my_works))
         .route("/me/communities", get(communities_handler::my_communities))
+        .route(
+            "/me/community-badges",
+            get(communities_handler::my_community_badges),
+        )
         .route("/community/members", get(works_handler::community_members))
         .route("/community/works", get(works_handler::community_works))
         .route(
@@ -104,6 +108,20 @@ pub fn router(state: AppState) -> Router {
         .route(
             "/communities/{id}/leaderboard/works",
             get(communities_handler::work_leaderboard),
+        )
+        .route(
+            "/communities/{id}/badge-levels",
+            get(communities_handler::list_badge_levels),
+        )
+        .route(
+            "/communities/{id}/badge-levels/{level}",
+            put(communities_handler::set_badge_level)
+                .delete(communities_handler::reset_badge_level),
+        )
+        .route(
+            "/communities/{id}/members/{userId}/badge",
+            put(communities_handler::set_member_badge)
+                .delete(communities_handler::remove_member_badge),
         )
         .route("/communities/{id}/stats", get(communities_handler::stats))
         .route(

@@ -6,11 +6,12 @@ use axum::http::StatusCode;
 
 use crate::api::cursor::{PageQuery, page_from_pairs, parse_query, query_value};
 use crate::api::dto::{
-    Announcement, BanMemberRequest, ChangeCommunityRoleRequest, Community, CommunityMember,
-    CommunityMemberRanking, CommunityMembership, CommunityPin, CommunityRecommendation,
-    CommunitySanction, CommunityStats, CommunityWorkRanking, CreateAnnouncementRequest,
-    CreateCommunityRequest, CreatePinRequest, MuteMemberRequest, MyCommunity, TransferOwnerRequest,
-    UpdateAnnouncementRequest, UpdateCommunityRequest,
+    Announcement, BanMemberRequest, ChangeCommunityRoleRequest, Community, CommunityBadge,
+    CommunityBadgeLevel, CommunityMember, CommunityMemberRanking, CommunityMembership,
+    CommunityPin, CommunityRecommendation, CommunitySanction, CommunityStats, CommunityWorkRanking,
+    CreateAnnouncementRequest, CreateCommunityRequest, CreatePinRequest, MuteMemberRequest,
+    MyCommunity, MyCommunityBadge, SetMemberBadgeRequest, TransferOwnerRequest,
+    UpdateAnnouncementRequest, UpdateBadgeLevelRequest, UpdateCommunityRequest,
 };
 use crate::api::{ApiJson, AppState, PathId};
 use crate::auth::{AuthUser, MaybeUser};
@@ -595,6 +596,14 @@ pub async fn member_leaderboard(
         .into_iter()
         .enumerate()
         .map(|(index, row)| {
+            let community_badge = match (row.badge_level, row.badge_name, row.badge_awarded_at) {
+                (Some(level), Some(name), Some(awarded_at)) => Some(CommunityBadge {
+                    level,
+                    name,
+                    awarded_at,
+                }),
+                _ => None,
+            };
             let last_active_at = row.user.last_active_at;
             CommunityMemberRanking {
                 rank: index as i64 + 1,
@@ -604,6 +613,7 @@ pub async fn member_leaderboard(
                     last_active_at,
                     role: row.member_role,
                     joined_at: row.joined_at,
+                    community_badge,
                 },
                 score: row.score,
                 work_count: row.work_count,
@@ -642,4 +652,91 @@ pub async fn work_leaderboard(
         })
         .collect();
     Ok(Json(items))
+}
+
+fn parse_badge_level(value: &str) -> Result<i64, ApiError> {
+    value
+        .parse::<i64>()
+        .ok()
+        .filter(|level| (1..=communities::MAX_BADGE_LEVEL).contains(level))
+        .ok_or(ApiError::Invalid("level 需为 1–20 的整数"))
+}
+
+/// `GET /communities/{id}/badge-levels`：社区等级徽章配置（公开）。
+pub async fn list_badge_levels(
+    State(state): State<AppState>,
+    PathId(id): PathId,
+) -> Result<Json<Vec<CommunityBadgeLevel>>, ApiError> {
+    Ok(Json(
+        communities::list_badge_levels(&state.pool, &id).await?,
+    ))
+}
+
+/// `PUT /communities/{id}/badge-levels/{level}`：设置某级自定义徽章名称。
+pub async fn set_badge_level(
+    State(state): State<AppState>,
+    AuthUser(actor): AuthUser,
+    Path((community_id, level)): Path<(String, String)>,
+    ApiJson(request): ApiJson<UpdateBadgeLevelRequest>,
+) -> Result<Json<CommunityBadgeLevel>, ApiError> {
+    if !crate::api::is_valid_id(&community_id) {
+        return Err(ApiError::Invalid("id 不合法"));
+    }
+    let level = parse_badge_level(&level)?;
+    let row =
+        communities::set_badge_level(&state.pool, &community_id, &actor, level, &request.name)
+            .await?;
+    Ok(Json(row))
+}
+
+/// `DELETE /communities/{id}/badge-levels/{level}`：重置某级为默认名称。
+pub async fn reset_badge_level(
+    State(state): State<AppState>,
+    AuthUser(actor): AuthUser,
+    Path((community_id, level)): Path<(String, String)>,
+) -> Result<Json<CommunityBadgeLevel>, ApiError> {
+    if !crate::api::is_valid_id(&community_id) {
+        return Err(ApiError::Invalid("id 不合法"));
+    }
+    let level = parse_badge_level(&level)?;
+    let row = communities::reset_badge_level(&state.pool, &community_id, &actor, level).await?;
+    Ok(Json(row))
+}
+
+/// `PUT /communities/{id}/members/{userId}/badge`：授予/调整成员社区徽章。
+pub async fn set_member_badge(
+    State(state): State<AppState>,
+    AuthUser(actor): AuthUser,
+    Path((community_id, user_id)): Path<(String, String)>,
+    ApiJson(request): ApiJson<SetMemberBadgeRequest>,
+) -> Result<Json<CommunityBadge>, ApiError> {
+    if !crate::api::is_valid_id(&community_id) || !crate::api::is_valid_id(&user_id) {
+        return Err(ApiError::Invalid("id 不合法"));
+    }
+    let row =
+        communities::set_member_badge(&state.pool, &community_id, &actor, &user_id, request.level)
+            .await?;
+    Ok(Json(row))
+}
+
+/// `DELETE /communities/{id}/members/{userId}/badge`：撤销成员社区徽章。
+pub async fn remove_member_badge(
+    State(state): State<AppState>,
+    AuthUser(actor): AuthUser,
+    Path((community_id, user_id)): Path<(String, String)>,
+) -> Result<StatusCode, ApiError> {
+    if !crate::api::is_valid_id(&community_id) || !crate::api::is_valid_id(&user_id) {
+        return Err(ApiError::Invalid("id 不合法"));
+    }
+    communities::remove_member_badge(&state.pool, &community_id, &actor, &user_id).await?;
+    Ok(StatusCode::NO_CONTENT)
+}
+
+/// `GET /me/community-badges`：我获得的社区徽章。
+pub async fn my_community_badges(
+    State(state): State<AppState>,
+    AuthUser(user): AuthUser,
+) -> Result<Json<Vec<MyCommunityBadge>>, ApiError> {
+    let rows = communities::my_community_badges(&state.pool, &user.id).await?;
+    Ok(Json(rows.into_iter().map(MyCommunityBadge::from).collect()))
 }

@@ -5,8 +5,9 @@ use sqlx::{FromRow, PgPool};
 use time::{Duration, OffsetDateTime};
 
 use crate::api::dto::{
-    Announcement, Community, CommunityMember, CommunityMembership, CommunityPin, CommunitySanction,
-    CommunityStats, MyCommunity,
+    Announcement, Community, CommunityBadge, CommunityBadgeLevel, CommunityMember,
+    CommunityMembership, CommunityPin, CommunitySanction, CommunityStats, MyCommunity,
+    MyCommunityBadge,
 };
 use crate::error::ApiError;
 use crate::users::{UserRole, UserRow};
@@ -159,16 +160,28 @@ pub struct MemberRow {
     pub badge_count: i64,
     pub member_role: CommunityRole,
     pub joined_at: OffsetDateTime,
+    pub badge_level: Option<i64>,
+    pub badge_name: Option<String>,
+    pub badge_awarded_at: Option<OffsetDateTime>,
 }
 
 impl From<MemberRow> for CommunityMember {
     fn from(row: MemberRow) -> Self {
+        let community_badge = match (row.badge_level, row.badge_name, row.badge_awarded_at) {
+            (Some(level), Some(name), Some(awarded_at)) => Some(CommunityBadge {
+                level,
+                name,
+                awarded_at,
+            }),
+            _ => None,
+        };
         Self {
             last_active_at: row.user.last_active_at,
             user: row.user.into(),
             badge_count: row.badge_count,
             role: row.member_role,
             joined_at: row.joined_at,
+            community_badge,
         }
     }
 }
@@ -177,8 +190,17 @@ const MEMBER_SELECT: &str = "SELECT u.id, u.nickname, u.initial, u.avatar_color,
                                     u.last_active_at, u.comment_count, u.replies_received, \
                                     u.nickname_changed_at, u.role, u.deleted_at, \
                                     (SELECT count(*) FROM grants g WHERE g.user_id = u.id) AS badge_count, \
-                                    m.role AS member_role, m.joined_at \
-                             FROM community_members m JOIN users u ON u.id = m.user_id";
+                                    m.role AS member_role, m.joined_at, \
+                                    cb.level::bigint AS badge_level, \
+                                    COALESCE(l.name, c.name || 'lv' || cb.level::text) AS badge_name, \
+                                    cb.awarded_at AS badge_awarded_at \
+                             FROM community_members m \
+                             JOIN users u ON u.id = m.user_id \
+                             JOIN communities c ON c.id = m.community_id \
+                             LEFT JOIN community_member_badges cb \
+                               ON cb.community_id = m.community_id AND cb.user_id = m.user_id \
+                             LEFT JOIN community_badge_levels l \
+                               ON l.community_id = m.community_id AND l.level = cb.level";
 
 /// 社区是否存在。
 pub async fn ensure_exists(pool: &PgPool, community_id: &str) -> Result<(), ApiError> {
@@ -314,6 +336,11 @@ pub async fn leave(pool: &PgPool, community_id: &str, user_id: &str) -> Result<(
         .await?;
 
     sqlx::query("DELETE FROM community_members WHERE community_id = $1 AND user_id = $2")
+        .bind(community_id)
+        .bind(user_id)
+        .execute(&mut *tx)
+        .await?;
+    sqlx::query("DELETE FROM community_member_badges WHERE community_id = $1 AND user_id = $2")
         .bind(community_id)
         .bind(user_id)
         .execute(&mut *tx)
@@ -1330,6 +1357,11 @@ pub async fn remove_member(
         .bind(target_user_id)
         .execute(&mut *tx)
         .await?;
+    sqlx::query("DELETE FROM community_member_badges WHERE community_id = $1 AND user_id = $2")
+        .bind(community_id)
+        .bind(target_user_id)
+        .execute(&mut *tx)
+        .await?;
     switch_primary_if_needed(&mut tx, community_id, target_user_id).await?;
     tx.commit().await?;
     Ok(())
@@ -1624,6 +1656,11 @@ pub async fn ban_member(
     }
 
     sqlx::query("DELETE FROM community_members WHERE community_id = $1 AND user_id = $2")
+        .bind(community_id)
+        .bind(target_user_id)
+        .execute(&mut *tx)
+        .await?;
+    sqlx::query("DELETE FROM community_member_badges WHERE community_id = $1 AND user_id = $2")
         .bind(community_id)
         .bind(target_user_id)
         .execute(&mut *tx)
@@ -1931,6 +1968,9 @@ pub struct MemberRankingRow {
     pub badge_count: i64,
     pub member_role: CommunityRole,
     pub joined_at: OffsetDateTime,
+    pub badge_level: Option<i64>,
+    pub badge_name: Option<String>,
+    pub badge_awarded_at: Option<OffsetDateTime>,
     pub work_count: i64,
     pub likes_received: i64,
     pub member_comment_count: i64,
@@ -1970,6 +2010,9 @@ pub async fn member_leaderboard(
                 u.nickname_changed_at, u.role, u.deleted_at, \
                 (SELECT count(*) FROM grants g WHERE g.user_id = u.id) AS badge_count, \
                 m.role AS member_role, m.joined_at, \
+                cb.level::bigint AS badge_level, \
+                COALESCE(l.name, c.name || 'lv' || cb.level::text) AS badge_name, \
+                cb.awarded_at AS badge_awarded_at, \
                 ms.work_count::bigint AS work_count, \
                 ms.likes_received, \
                 ms.comment_count::bigint AS member_comment_count, \
@@ -1977,6 +2020,11 @@ pub async fn member_leaderboard(
          FROM member_stats ms \
          JOIN community_members m ON m.community_id = ms.community_id AND m.user_id = ms.user_id \
          JOIN users u ON u.id = ms.user_id \
+         JOIN communities c ON c.id = ms.community_id \
+         LEFT JOIN community_member_badges cb \
+           ON cb.community_id = ms.community_id AND cb.user_id = ms.user_id \
+         LEFT JOIN community_badge_levels l \
+           ON l.community_id = ms.community_id AND l.level = cb.level \
          WHERE u.deleted_at IS NULL \
          ORDER BY score DESC, work_count DESC, u.id ASC \
          LIMIT $2",
@@ -1984,6 +2032,307 @@ pub async fn member_leaderboard(
     .bind(community_id)
     .bind(limit)
     .bind(cutoff)
+    .fetch_all(pool)
+    .await
+}
+
+pub const MAX_BADGE_LEVEL: i64 = 20;
+pub const MAX_BADGE_NAME_CHARS: usize = 30;
+
+/// 默认等级徽章名称：社区名称 + lv + 等级（如 `Feel 社区lv1`）。
+pub fn default_badge_name(community_name: &str, level: i64) -> String {
+    format!("{community_name}lv{level}")
+}
+
+#[derive(Debug, Clone, FromRow)]
+struct BadgeLevelOverrideRow {
+    level: i64,
+    name: String,
+}
+
+#[derive(Debug, Clone, FromRow)]
+struct MemberBadgeRow {
+    level: i64,
+    name: String,
+    awarded_at: OffsetDateTime,
+}
+
+impl From<MemberBadgeRow> for CommunityBadge {
+    fn from(row: MemberBadgeRow) -> Self {
+        Self {
+            level: row.level,
+            name: row.name,
+            awarded_at: row.awarded_at,
+        }
+    }
+}
+
+#[derive(Debug, Clone, FromRow)]
+pub struct MyCommunityBadgeRow {
+    pub community_id: String,
+    pub community_name: String,
+    pub level: i64,
+    pub name: String,
+    pub awarded_at: OffsetDateTime,
+}
+
+impl From<MyCommunityBadgeRow> for MyCommunityBadge {
+    fn from(row: MyCommunityBadgeRow) -> Self {
+        Self {
+            community_id: row.community_id,
+            community_name: row.community_name,
+            level: row.level,
+            name: row.name,
+            awarded_at: row.awarded_at,
+        }
+    }
+}
+
+fn validate_badge_level_value(level: i64) -> Result<i64, ApiError> {
+    if (1..=MAX_BADGE_LEVEL).contains(&level) {
+        Ok(level)
+    } else {
+        Err(ApiError::Invalid("level 需为 1–20 的整数"))
+    }
+}
+
+fn validate_badge_name(value: &str) -> Result<String, ApiError> {
+    let value = value.trim();
+    let length = value.chars().count();
+    if !(1..=MAX_BADGE_NAME_CHARS).contains(&length) {
+        return Err(ApiError::Invalid("徽章名称需 1–30 个字符"));
+    }
+    if value.chars().any(char::is_control) {
+        return Err(ApiError::Invalid("徽章名称包含非法字符"));
+    }
+    Ok(value.to_owned())
+}
+
+/// 社区等级徽章配置：固定 1–20 级（D&D 等级体系）；未自定义时默认 `社区名称+lv+等级`。
+pub async fn list_badge_levels(
+    pool: &PgPool,
+    community_id: &str,
+) -> Result<Vec<CommunityBadgeLevel>, ApiError> {
+    let community_name: Option<String> =
+        sqlx::query_scalar("SELECT name FROM communities WHERE id = $1")
+            .bind(community_id)
+            .fetch_optional(pool)
+            .await?;
+    let Some(community_name) = community_name else {
+        return Err(ApiError::NotFound);
+    };
+    let overrides: std::collections::HashMap<i64, String> = sqlx::query_as::<
+        _,
+        BadgeLevelOverrideRow,
+    >(
+        "SELECT level::bigint AS level, name FROM community_badge_levels WHERE community_id = $1",
+    )
+    .bind(community_id)
+    .fetch_all(pool)
+    .await?
+    .into_iter()
+    .map(|row| (row.level, row.name))
+    .collect();
+
+    Ok((1..=MAX_BADGE_LEVEL)
+        .map(|level| match overrides.get(&level) {
+            Some(custom) => CommunityBadgeLevel {
+                level,
+                name: custom.clone(),
+                custom: true,
+            },
+            None => CommunityBadgeLevel {
+                level,
+                name: default_badge_name(&community_name, level),
+                custom: false,
+            },
+        })
+        .collect())
+}
+
+/// 设置某一级的自定义徽章名称（owner/admin 或平台 operator）。
+pub async fn set_badge_level(
+    pool: &PgPool,
+    community_id: &str,
+    actor: &UserRow,
+    level: i64,
+    name: &str,
+) -> Result<CommunityBadgeLevel, ApiError> {
+    let level = validate_badge_level_value(level)?;
+    let name = validate_badge_name(name)?;
+    if manager_role(pool, community_id, actor).await?.is_none() {
+        return Err(ApiError::Forbidden);
+    }
+    sqlx::query(
+        "INSERT INTO community_badge_levels (community_id, level, name, updated_by, updated_at) \
+         VALUES ($1, $2, $3, $4, now()) \
+         ON CONFLICT (community_id, level) DO UPDATE \
+         SET name = EXCLUDED.name, updated_by = EXCLUDED.updated_by, updated_at = now()",
+    )
+    .bind(community_id)
+    .bind(level as i16)
+    .bind(&name)
+    .bind(&actor.id)
+    .execute(pool)
+    .await?;
+    Ok(CommunityBadgeLevel {
+        level,
+        name,
+        custom: true,
+    })
+}
+
+/// 重置某一级为默认名称（社区名称+lv+等级）；幂等。
+pub async fn reset_badge_level(
+    pool: &PgPool,
+    community_id: &str,
+    actor: &UserRow,
+    level: i64,
+) -> Result<CommunityBadgeLevel, ApiError> {
+    let level = validate_badge_level_value(level)?;
+    if manager_role(pool, community_id, actor).await?.is_none() {
+        return Err(ApiError::Forbidden);
+    }
+    let community_name: String = sqlx::query_scalar("SELECT name FROM communities WHERE id = $1")
+        .bind(community_id)
+        .fetch_one(pool)
+        .await?;
+    sqlx::query("DELETE FROM community_badge_levels WHERE community_id = $1 AND level = $2")
+        .bind(community_id)
+        .bind(level as i16)
+        .execute(pool)
+        .await?;
+    Ok(CommunityBadgeLevel {
+        level,
+        name: default_badge_name(&community_name, level),
+        custom: false,
+    })
+}
+
+async fn ensure_badge_awarder(
+    pool: &PgPool,
+    community_id: &str,
+    actor: &UserRow,
+) -> Result<(), ApiError> {
+    ensure_exists(pool, community_id).await?;
+    if actor.role == UserRole::Operator {
+        return Ok(());
+    }
+    let role: Option<CommunityRole> = sqlx::query_scalar(
+        "SELECT role FROM community_members WHERE community_id = $1 AND user_id = $2",
+    )
+    .bind(community_id)
+    .bind(&actor.id)
+    .fetch_optional(pool)
+    .await?;
+    if matches!(
+        role,
+        Some(CommunityRole::Owner | CommunityRole::Admin | CommunityRole::Moderator)
+    ) {
+        Ok(())
+    } else {
+        Err(ApiError::Forbidden)
+    }
+}
+
+async fn fetch_member_badge(
+    pool: &PgPool,
+    community_id: &str,
+    user_id: &str,
+) -> Result<Option<MemberBadgeRow>, sqlx::Error> {
+    sqlx::query_as::<_, MemberBadgeRow>(
+        "SELECT b.level::bigint AS level, \
+                COALESCE(l.name, c.name || 'lv' || b.level::text) AS name, \
+                b.awarded_at \
+         FROM community_member_badges b \
+         JOIN communities c ON c.id = b.community_id \
+         LEFT JOIN community_badge_levels l \
+           ON l.community_id = b.community_id AND l.level = b.level \
+         WHERE b.community_id = $1 AND b.user_id = $2",
+    )
+    .bind(community_id)
+    .bind(user_id)
+    .fetch_optional(pool)
+    .await
+}
+
+/// 授予/调整成员的社区等级徽章（owner/admin/moderator 或平台 operator；目标须为当前成员）。
+pub async fn set_member_badge(
+    pool: &PgPool,
+    community_id: &str,
+    actor: &UserRow,
+    target_user_id: &str,
+    level: i64,
+) -> Result<CommunityBadge, ApiError> {
+    let level = validate_badge_level_value(level)?;
+    ensure_badge_awarder(pool, community_id, actor).await?;
+    let member: Option<i32> = sqlx::query_scalar(
+        "SELECT 1 FROM community_members WHERE community_id = $1 AND user_id = $2",
+    )
+    .bind(community_id)
+    .bind(target_user_id)
+    .fetch_optional(pool)
+    .await?;
+    if member.is_none() {
+        return Err(ApiError::NotFound);
+    }
+    sqlx::query(
+        "INSERT INTO community_member_badges (community_id, user_id, level, awarded_by, awarded_at) \
+         VALUES ($1, $2, $3, $4, now()) \
+         ON CONFLICT (community_id, user_id) DO UPDATE \
+         SET level = EXCLUDED.level, awarded_by = EXCLUDED.awarded_by, awarded_at = now()",
+    )
+    .bind(community_id)
+    .bind(target_user_id)
+    .bind(level as i16)
+    .bind(&actor.id)
+    .execute(pool)
+    .await?;
+    let row = fetch_member_badge(pool, community_id, target_user_id)
+        .await?
+        .ok_or(ApiError::NotFound)?;
+    Ok(row.into())
+}
+
+/// 撤销成员的社区等级徽章；没有徽章返回 404。
+pub async fn remove_member_badge(
+    pool: &PgPool,
+    community_id: &str,
+    actor: &UserRow,
+    target_user_id: &str,
+) -> Result<(), ApiError> {
+    ensure_badge_awarder(pool, community_id, actor).await?;
+    let affected =
+        sqlx::query("DELETE FROM community_member_badges WHERE community_id = $1 AND user_id = $2")
+            .bind(community_id)
+            .bind(target_user_id)
+            .execute(pool)
+            .await?
+            .rows_affected();
+    if affected == 0 {
+        return Err(ApiError::NotFound);
+    }
+    Ok(())
+}
+
+/// 我获得的社区徽章：按授予时间倒序。
+pub async fn my_community_badges(
+    pool: &PgPool,
+    user_id: &str,
+) -> Result<Vec<MyCommunityBadgeRow>, sqlx::Error> {
+    sqlx::query_as::<_, MyCommunityBadgeRow>(
+        "SELECT b.community_id, c.name AS community_name, \
+                b.level::bigint AS level, \
+                COALESCE(l.name, c.name || 'lv' || b.level::text) AS name, \
+                b.awarded_at \
+         FROM community_member_badges b \
+         JOIN communities c ON c.id = b.community_id \
+         LEFT JOIN community_badge_levels l \
+           ON l.community_id = b.community_id AND l.level = b.level \
+         WHERE b.user_id = $1 \
+         ORDER BY b.awarded_at DESC, b.community_id DESC",
+    )
+    .bind(user_id)
     .fetch_all(pool)
     .await
 }

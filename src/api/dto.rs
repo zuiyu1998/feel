@@ -241,7 +241,38 @@ pub struct CommunityPin {
     pub pinned_at: OffsetDateTime,
 }
 
-/// `#/components/schemas/CommunityMember`（契约 v5.0：含社区角色与加入时间）
+/// `#/components/schemas/CommunityBadge`（契约 v5.6）
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CommunityBadge {
+    pub level: i64,
+    pub name: String,
+    #[serde(with = "ts")]
+    pub awarded_at: OffsetDateTime,
+}
+
+/// `#/components/schemas/CommunityBadgeLevel`（契约 v5.6）
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CommunityBadgeLevel {
+    pub level: i64,
+    pub name: String,
+    pub custom: bool,
+}
+
+/// `#/components/schemas/MyCommunityBadge`（契约 v5.6）
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct MyCommunityBadge {
+    pub community_id: String,
+    pub community_name: String,
+    pub level: i64,
+    pub name: String,
+    #[serde(with = "ts")]
+    pub awarded_at: OffsetDateTime,
+}
+
+/// `#/components/schemas/CommunityMember`（契约 v5.0：含社区角色与加入时间；v5.6 含社区徽章）
 #[derive(Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct CommunityMember {
@@ -252,6 +283,7 @@ pub struct CommunityMember {
     pub role: CommunityRole,
     #[serde(with = "ts")]
     pub joined_at: OffsetDateTime,
+    pub community_badge: Option<CommunityBadge>,
 }
 
 /// `#/components/schemas/CommunityMembership`（契约 v5.0）
@@ -406,6 +438,20 @@ pub struct CommunityWorkRanking {
 #[serde(rename_all = "camelCase")]
 pub struct TransferOwnerRequest {
     pub user_id: String,
+}
+
+/// `PUT /communities/{id}/badge-levels/{level}` 请求体（契约 v5.6）
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct UpdateBadgeLevelRequest {
+    pub name: String,
+}
+
+/// `PUT /communities/{id}/members/{userId}/badge` 请求体（契约 v5.6）
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SetMemberBadgeRequest {
+    pub level: i64,
 }
 
 /// `POST /communities/{id}/members/{userId}/mute` 请求体（契约 v5.2）

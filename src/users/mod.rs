@@ -495,6 +495,10 @@ pub async fn delete_account(pool: &PgPool, user_id: &str) -> Result<(), sqlx::Er
         .bind(user_id)
         .execute(&mut *tx)
         .await?;
+    sqlx::query("DELETE FROM community_member_badges WHERE user_id = $1")
+        .bind(user_id)
+        .execute(&mut *tx)
+        .await?;
     for community_id in owned_communities {
         let next: Option<String> = sqlx::query_scalar(
             "SELECT user_id FROM community_members WHERE community_id = $1 \

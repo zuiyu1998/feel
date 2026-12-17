@@ -222,6 +222,31 @@ CREATE TABLE community_bans (
 );
 CREATE INDEX community_bans_active_idx ON community_bans (community_id, banned);
 
+-- v5.6：社区自定义等级徽章（D&D 风格 1–20 级）
+-- 仅保存自定义名称覆盖；未自定义时名称实时计算为「社区名称 + lv + 等级」
+CREATE TABLE community_badge_levels (
+    community_id text NOT NULL REFERENCES communities (id) ON DELETE CASCADE,
+    level        smallint NOT NULL CHECK (level BETWEEN 1 AND 20),
+    name         text NOT NULL,
+    updated_by   text REFERENCES users (id) ON DELETE SET NULL,
+    updated_at   timestamptz NOT NULL DEFAULT now(),
+    PRIMARY KEY (community_id, level)
+);
+
+-- 每个社区每个成员至多一枚社区等级徽章
+CREATE TABLE community_member_badges (
+    community_id text NOT NULL REFERENCES communities (id) ON DELETE CASCADE,
+    user_id      text NOT NULL REFERENCES users (id) ON DELETE CASCADE,
+    level        smallint NOT NULL CHECK (level BETWEEN 1 AND 20),
+    awarded_by   text REFERENCES users (id) ON DELETE SET NULL,
+    awarded_at   timestamptz NOT NULL DEFAULT now(),
+    PRIMARY KEY (community_id, user_id)
+);
+CREATE INDEX community_member_badges_level_idx
+    ON community_member_badges (community_id, level, awarded_at DESC);
+CREATE INDEX community_member_badges_user_idx
+    ON community_member_badges (user_id, awarded_at DESC);
+
 -- v5.1：举报归属社区（从目标作品/评论所属作品回填；无法推导回落 c1）
 ALTER TABLE reports ADD COLUMN community_id text REFERENCES communities (id);
 CREATE INDEX reports_community_idx
@@ -457,6 +482,12 @@ HTTP 方法 / 路径 → 模块 → 权限（guest 可读 / member 才能写）�
 | `POST /communities/{id}/join` | communities | member | 幂等加入（成员），返回 `CommunityMembership`（v5.0） |
 | `DELETE /communities/{id}/join` | communities | member | 退出：owner 409 `owner_cannot_leave`；退出主社区切换主社区，否则 409 `home_community_locked`（v5.0） |
 | `GET /me/communities` | communities | member | 已加入社区 + 角色 + `joinedAt`（v5.0） |
+| `GET /me/community-badges` | communities | member | 我获得的社区等级徽章（社区名、等级、名称、授予时间，倒序）（v5.6） |
+| `GET /communities/{id}/badge-levels` | communities | guest | 1–20 级社区徽章配置（默认名=社区名称+lv+等级，`custom` 标记）`CommunityBadgeLevel[]`（v5.6） |
+| `PUT /communities/{id}/badge-levels/{level}` | communities | owner/admin/operator | 设置某级自定义名称（1–30 字），标题/名称类校验（v5.6） |
+| `DELETE /communities/{id}/badge-levels/{level}` | communities | owner/admin/operator | 重置为默认名称（幂等，返回默认名与 `custom=false`）（v5.6） |
+| `PUT /communities/{id}/members/{userId}/badge` | communities | owner/admin/moderator/operator | 授予/调整成员社区徽章（1–20 级；目标须为当前成员；每社区每人一枚）（v5.6） |
+| `DELETE /communities/{id}/members/{userId}/badge` | communities | owner/admin/moderator/operator | 撤销成员社区徽章（无徽章 404）（v5.6） |
 | `PATCH /communities/{id}/members/{userId}/role` | communities | member/operator | owner/admin 或平台 operator；仅可设 member/moderator/admin；不能改自己/owner（v5.0） |
 | `DELETE /communities/{id}/members/{userId}` | communities | owner/admin/operator | 移除成员；不能移除 owner/自己；admin 不能移除 admin；主社区且无其他社区 409 `home_community_locked`（v5.2） |
 | `PUT /communities/{id}/owner` | communities | owner/operator | 转让 owner：原 owner 降为 admin，目标成为 owner（v5.2） |
@@ -796,6 +827,26 @@ PATCH /me { nickname, avatarColor }
   - 排序/`rank`/响应 schema 不变；`limit` 与 `window` 可组合。
 - 新增测试 `tests/community_v5.rs`、`tests/community_v6.rs`（回填发布时间/评论时间验证窗口过滤）。
 
+### 5.21 社区自定义等级徽章（契约 v5.6）
+
+- 等级体系：参考 D&D 等级，固定 **1–20 级**（`MAX_BADGE_LEVEL=20`）；每个社区独立配置。
+- 名称规则：
+  - 默认名称 `社区名称 + lv + 等级`（小写 `lv` 无分隔，如 `Feel 社区lv1`、`Feel 社区lv20`）；默认名不落库，随社区改名动态变化；
+  - `PUT /communities/{id}/badge-levels/{level}` 写入 `community_badge_levels` 覆盖名称（1–30 字，去首尾空白，禁止控制字符；`level` 需为 1–20 整数）；
+  - `DELETE` 删除覆盖行恢复默认名（幂等返回 `custom=false`）；
+  - `GET /communities/{id}/badge-levels` 公开返回 1..20 全量：`{level, name, custom}`。
+  - 配置权限：社区 owner/admin 或平台 operator（复用 `manager_role`）。
+- 成员徽章：
+  - `community_member_badges` 主键 `(community_id, user_id)`，每社区每人至多一枚；重新授予会替换等级并刷新 `awardedAt`/`awardedBy`；
+  - 授予/撤销权限：社区 owner/admin/moderator 或平台 operator（允许授予自己，目标必须是当前社区成员，否则 404；等级越界 400）；
+  - 成员退出、被移除、被封禁、账号注销时事务内清理其该社区徽章；社区删除级联清理；授予/撤销更新后成员列表与排行即时读取最新名称。
+- 展示：
+  - `CommunityMember` 增加必填 `communityBadge: CommunityBadge | null`（`{level, name, awardedAt}`），成员列表、角色调整、转让 owner 响应、成员贡献排行榜嵌套成员均包含；
+  - 成员列表/排行 SQL 左连接徽章与等级覆盖表，名称随自定义等级名、社区改名实时计算；
+  - `GET /me/community-badges` 返回当前用户全部社区徽章（含 `communityName`），按 `awarded_at DESC, community_id DESC`。
+- 新增迁移 `0013_community_badges.sql`；新增测试 `tests/community_v7.rs`（配置默认/自定义/改名同步/重置与权限、成员授予展示与我的徽章、退出/移除/封禁/注销清理）。
+- 说明：当前为手动授予等级徽章；如需按贡献自动升级（XP/阈值/自动发徽章）可作为后续迭代。
+
 ### 5.13 文章上传（契约 v4.3）
 
 **媒体（图片）**：`POST /media` 接收 multipart `file`，按**文件头**识别 png / jpeg / webp / gif
@@ -879,6 +930,7 @@ POST /works/{id}/publish  → draft → published，写 published_at；重复发
    - v5.1 社区管理权限：社区 owner/admin 可编辑社区、管理公告与置顶/精选；社区 owner/admin/moderator 可查看并处理本社区举报（平台 moderator/operator 仍可处理全部举报）。
    - v5.2 成员与处分：owner/admin/平台 operator 可移除成员（admin 不能移除 admin/owner）、转让 owner、封禁成员（owner/admin/operator）；owner/admin/moderator/平台 operator 可禁言成员（moderator 仅可禁言 member，admin 不能禁言 admin）；被禁言/封禁用户不能在该社区发帖、导入、评论。
    - v5.3 归档：owner/admin/平台 operator 可归档/取消归档社区；归档后禁止加入、发帖、导入、评论、发布草稿（`403 community_archived`），读取与管理接口保留。
+   - v5.6 社区等级徽章：owner/admin/平台 operator 可配置 1–20 级徽章名称；owner/admin/moderator/平台 operator 可授予或撤销成员的社区等级徽章（目标须为当前成员；退出/移除/封禁/注销自动清理）。
 6. 无跨域需求（同源部署），CORS 默认关闭；如接管理后台再按来源白名单开启。
 
 ## 8. 配置、迁移与运维
@@ -983,6 +1035,7 @@ UV 的「天」按 `UV_DAY_TZ` 归日（默认 UTC，例如 `+08:00`），与 T+
 - **v5.3.0**（契约子模块 `dfedf69`）：社区迭代 4（无新迁移）——社区归档/取消归档（归档只读，错误码 `community_archived`）、`GET /communities/{id}/bans` 处分列表、举报响应增加 `target` 目标摘要（`ReportTarget`，覆盖创建/列表/处理）、社区作品列表 `?q=` 社区内搜索；新增测试 `tests/community_v4.rs`。
 - **v5.4.0**（契约子模块 `0af798c`）：社区迭代 5（无新迁移）——成员贡献排行（`GET /communities/{id}/leaderboard/members`）、作品热度排行（`GET /communities/{id}/leaderboard/works`）、社区推荐发现页（`GET /discover/communities`）；新增 schema `CommunityRecommendation`、`CommunityMemberRanking`、`CommunityWorkRanking`；新增测试 `tests/community_v5.rs`。
 - **v5.5.0**（契约子模块 `f86ad68`）：社区迭代 6（无新迁移）——成员/作品排行榜增加 `?window=all|7d|30d` 时间窗口（成员榜按窗口内作品与窗口内评论统计，作品榜按窗口内发布作品过滤）；新增测试 `tests/community_v6.rs`。
+- **v5.6.0**（契约子模块 `24140dc`）：社区迭代 7（迁移 `0013`）——D&D 风格 1–20 级社区自定义徽章：等级名称配置（默认 `社区名称+lv+等级`、自定义覆盖、重置）、成员徽章授予/撤销与 `CommunityMember.communityBadge` 展示、`GET /me/community-badges`；新增 schema `CommunityBadge`、`CommunityBadgeLevel`、`MyCommunityBadge`；新增测试 `tests/community_v7.rs`。
 
 ## 12. 契约缺口与待决问题
 
